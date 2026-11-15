@@ -40,3 +40,11 @@ class ValidationError(NixoError):
 
 class StoreError(NixoError):
     pass
+
+
+class LimitError(NixoError):
+    pass
+
+
+class ReconciliationError(NixoError):
+    pass
