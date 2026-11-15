@@ -1,0 +1,84 @@
+{
+  "fixtures": [
+    {
+      "external_message_id": "1001",
+      "text": "BUY XAUUSD NOW\nSL: 4040\nTP1: 4060\nTP2: 4070\nTP3: 4080",
+      "received_at": 1794700000,
+      "is_forward": false,
+      "is_reply": false,
+      "chat_id": 123456789
+    },
+    {
+      "external_message_id": "1002",
+      "text": "SELL GOLD LIMIT\nENTRY: 4050-4052\nSL: 4060\nTP1: 4040",
+      "received_at": 1794700060,
+      "is_forward": false,
+      "is_reply": false,
+      "chat_id": 123456789
+    },
+    {
+      "external_message_id": "1003",
+      "text": "BUY XAUUSD NOW\nTP1 4060",
+      "received_at": 1794700120,
+      "is_forward": false,
+      "is_reply": false,
+      "chat_id": 123456789
+    },
+    {
+      "external_message_id": "1004",
+      "text": "TP1 hit at 4060, +20 pips running",
+      "received_at": 1794700180,
+      "is_forward": false,
+      "is_reply": false,
+      "chat_id": 123456789
+    },
+    {
+      "external_message_id": "1005",
+      "text": "+80 pips",
+      "received_at": 1794700240,
+      "is_forward": false,
+      "is_reply": false,
+      "chat_id": 123456789
+    },
+    {
+      "external_message_id": "1006",
+      "text": "SL TO BE",
+      "received_at": 1794700300,
+      "is_forward": false,
+      "is_reply": true,
+      "chat_id": 123456789
+    },
+    {
+      "external_message_id": "1007",
+      "text": "BUY XAUUSD NOW\nSL 4040\nTP1 4060",
+      "received_at": 1794700360,
+      "is_forward": true,
+      "is_reply": false,
+      "chat_id": 123456789
+    },
+    {
+      "external_message_id": "1008",
+      "text": "هدف اول رسید",
+      "received_at": 1794700420,
+      "is_forward": false,
+      "is_reply": false,
+      "chat_id": 123456789
+    },
+    {
+      "external_message_id": "1009",
+      "text": "BUY XAUUSD NOW\nSL 4080\nTP1 4070",
+      "received_at": 1794700480,
+      "is_forward": false,
+      "is_reply": false,
+      "chat_id": 123456789
+    },
+    {
+      "external_message_id": "1010",
+      "text": "BUY XAUUSD NOW\nSL 4040\nTP1 4060",
+      "received_at": 1794700540,
+      "is_forward": false,
+      "is_reply": false,
+      "chat_id": 123456789
+    }
+  ]
+}

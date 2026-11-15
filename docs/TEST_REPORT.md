@@ -11,10 +11,11 @@
 | Engine unit tests (Phase 1) | `.venv\Scripts\python.exe -m pytest tests/test_classify.py tests/test_parse.py tests/test_sizing.py tests/test_store.py tests/test_config.py tests/test_auth.py --asyncio-mode=auto` | All pass | 43 passed, 0 failed | PASS |
 | FakeAdapter failure injection (Phase 1/2) | `.venv\Scripts\python.exe -m pytest tests/test_fake_adapter.py --asyncio-mode=auto` | All pass | 13 passed, 0 failed | PASS |
 | MT5Adapter DRY-RUN (Phase 2) | `.venv\Scripts\python.exe -m pytest tests/test_mt5_adapter.py --asyncio-mode=auto` | All pass | 8 passed, 0 failed | PASS |
+| Telegram reader mock (Phase 3) | `.venv\Scripts\python.exe -m pytest tests/test_telegram_mock.py tests/test_classify_extended.py tests/test_parse_extended.py tests/test_expiry_dedupe.py --asyncio-mode=auto` | All pass | 32 passed, 0 failed | PASS |
 | Legacy bridge tests (backward compat) | `bridge\.venv\Scripts\python.exe -m pytest tests/test_signal_bridge.py tests/test_control_protocol.py` | All pass | 19 passed, 0 failed | PASS |
 | Bridge self-test | `bridge\.venv\Scripts\python.exe bridge/signal_bridge.py --self-test` | PASS | PASS | PASS |
 
-**Total new engine tests: 64 passed, 0 failed**
+**Total new engine tests: 115 passed, 0 failed** (Phase 1: 43, Phase 2: 21, Phase 3: 32 + cross-cutting)
 **Total legacy tests: 19 passed, 0 failed**
 
 ## Test Details
@@ -98,6 +99,37 @@
 - dry_run_no_order_send: order_send returns dry_run=True — PASS
 - dry_run_order_check_before_send: order_check called before order_send — PASS
 
+### Telegram Reader Mock (Phase 3) — 32 tests
+
+#### Mock provider (test_telegram_mock.py) — 5 tests
+- mock_provider_start_stop: lifecycle states (stopped→online→stopped) — PASS
+- mock_provider_test_connection: returns ok, latency 42ms — PASS
+- mock_provider_emits_fixtures: emits all 3 canned RawMessages — PASS
+- mock_provider_health_counts: tracks messages_received/accepted — PASS
+- mock_provider_load_from_file: loads fixtures from JSON file — PASS
+
+#### Extended classifier (test_classify_extended.py) — 13 tests
+- report_tp_hit_en / report_pips_en: EN report/recap → REPORT — PASS
+- report_tp_persian / report_be_persian: FA report/recap → REPORT — PASS
+- reply_ignored / reply_restates_direction: replies → REPLY — PASS
+- forward_ignored: forwarded → FORWARD — PASS
+- stale_by_age / fresh_not_stale: per-channel validity (180s) — PASS
+- edit_unchanged_levels_ignored / edit_old_untraded_ignored: edits → EDIT — PASS
+- repost_detected / repost_different_source_not_duplicate / repost_expires_after_window: RepostTracker window — PASS
+
+#### Extended parser (test_parse_extended.py) — 10 tests
+- default_stop_applied_buy / default_stop_applied_sell_with_entry: ATR default stop applied when SL missing — PASS
+- valid_signal_sl_preserved: explicit signal SL preserved (B1) — PASS
+- missing_sl_no_default_rejected / missing_tp_rejected: incomplete signals rejected — PASS
+- geometry_buy_sl_above_entry_rejected / geometry_buy_tps_not_ascending_rejected: invalid geometry rejected — PASS
+- mixed_direction_rejected: BUY+SELL in one message → rejected — PASS
+- gold_alias_xauusd: GOLD → XAUUSD alias — PASS
+
+#### Expiry + Dedupe (test_expiry_dedupe.py) — 4 tests
+- expiry_past_validity / expiry_within_validity: per-channel 180s validity — PASS
+- dedupe_persists_across_restart_simulation: dedupe survives DB restart — PASS
+- dedupe_per_source_independent: per-source dedupe — PASS
+
 ## NOT VERIFIED / NOT IMPLEMENTED
 
 | Item | Reason |
@@ -118,8 +150,60 @@
 - **Secrets not committed:** `.env.local`, `*.session` are gitignored. No secrets in code, logs, or tests.
 - **Backward compatibility:** `config/sources.json` import on first run implemented; legacy bridge keeps working.
 
-## Decisions Needed from Owner (B7, before Phase 2 demo)
+## B7 Configuration Decisions (ANSWERED by owner 2026-11-15 — awaiting Phase 3 approval)
 
-1. Default stop distance per symbol + list of traded symbols (setup wizard collects).
-2. Remote-access tunnel choice (Cloudflare Tunnel vs Tailscale).
-3. AI keys exist? Auto-complete missing stops or suggest only?
+| Item | Decision |
+| --- | --- |
+| **Default stop loss** | ATR-based SL: M5 timeframe, period 14, multiplier 1.5. Applied only when an incoming signal has no SL. Valid SL explicitly provided by the signal is always preserved. Position volume recalculated using actual SL distance and configured risk. Invalid SL values rejected; broker stop-level restrictions respected. |
+| **Trading symbols** | Demo and production symbol whitelists kept separate. No additional symbols enabled automatically. Bitcoin and XAUUSD NOT treated as interchangeable. Explicit symbol approval required before live execution is ever enabled. |
+| **Remote-access tunnel** | Tailscale proposed as the private remote-access option. FastAPI service must NOT be exposed publicly. Authentication mandatory. |
+| **AI credentials** | All API keys stored only through Windows Credential Manager / keyring. Never hardcoded or committed. AI features disabled until explicitly configured. |
+| **AI automation policy** | Suggest-only by default. No autonomous code changes, trade decisions, or order execution. Explicit human approval required for consequential actions. |
+| **Roulette trigger (B2)** | +3% measured on total account profit at signal-receipt time: (equity − baseline equity) / baseline equity. Baseline = equity at engine start ("epoch"). Owner can reset epoch from dashboard. Roulette steps independent per Telegram source. Max 3 steps, max 2.0% risk per order set. |
+| **Single owner (B4)** | Single owner only in v1. Role model kept in schema for future; no multi-user UI. |
+
+## Phase 3 Design Status
+
+**Design complete (`docs/PHASE3_DESIGN.md`) — implementation NOT started.**
+
+Covered in design doc:
+- Telegram reader architecture (SourceProvider interface, mock + real Telethon provider)
+- Mock session design (canned RawMessage fixtures, no network)
+- Message parsing and editing behavior (classification order, EN/FA parser, filled_fields, geometry)
+- Signal expiration and deduplication rules (per-channel validity default 180s, persisted dedupe)
+- Reconnect and session recovery behavior (backoff + jitter, watchdog, startup boundary, no backfill)
+- Channel-specific signal validity configuration (per-source signal_validity_seconds)
+- Audit logging and error recovery plan (audit_log table, system_events, WebSocket stream)
+
+**Phase 3 constraints (owner-mandated):**
+- Mocked Telegram sessions ONLY. No real Telegram login. No live network polling.
+- No real MT5 orders. No changes to existing EA or legacy Bridge.
+- All safety gates preserved (DRY-RUN, no order_send, auth mandatory, secrets in keyring).
+
+## NOT VERIFIED / NOT IMPLEMENTED
+
+| Item | Reason |
+| --- | --- |
+| Live MT5 connection (MT5Adapter.initialize with real terminal) | MetaTrader5 package not installed; no MT5 terminal available. Adapter degrades gracefully (NOT VERIFIED). |
+| order_send on MT5Adapter | Disabled by design in DRY-RUN. Raises AdapterError if called. Gate approval required before enabling. |
+| DEMO/REAL mode order execution | Not implemented in Batch 1 (DRY-RUN only). Gate approval required for Phase 2 demo and Phase 4 demo acceptance. |
+| Telegram reader mock (Phase 3) | Implemented with canned fixtures; verified by 32 tests. Real Telethon provider NOT started (no real login/network). |
+| UI / desktop dashboard (Phases 5-7) | Not started. |
+| Diagnostics self-test (Phase 7) | Not started. |
+| AI Center (Phase 6) | Not started. |
+
+## Safety Gates Verified
+
+- **No order_send in Batch 1:** MT5Adapter.order_send raises AdapterError. FakeAdapter.order_send returns dry_run=True only.
+- **DRY-RUN default:** engine mode defaults to `dry_run`. Full pipeline runs (order_check only), no orders placed.
+- **Legacy bridge untouched:** `bridge/`, `mt5/*.mq5`, `config/sources.json`, `NixoBridge/` paths unchanged. Legacy tests still pass (19/19).
+- **Secrets not committed:** `.env.local`, `*.session` are gitignored. No secrets in code, logs, or tests.
+- **Backward compatibility:** `config/sources.json` import on first run implemented; legacy bridge keeps working.
+
+## Approvals Required
+
+| Gate | Required before | Status |
+| --- | --- | --- |
+| Phase 3 approval | Any Phase 3 implementation begins | APPROVED (2026-11-15) |
+| Real Telegram connectivity | Enabling Telethon provider / real login | PENDING — separate approval required |
+| order_send / live execution | Any order_send call (demo or real) | PENDING — separate approval required |

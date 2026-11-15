@@ -65,12 +65,14 @@ Only after the new engine passes a 14-day demo soak and explicit owner approval:
 
 ## 8. Open items requiring owner answers (B7 from Addendum B, asked before Phase 2)
 
-1. Default stop distance per symbol and list of traded symbols (wizard collects them).
-2. Remote-access tunnel choice (Cloudflare Tunnel vs Tailscale; documented, not built in v1).
-3. TP source policy (fixed RR 1:3 default vs signal TPs — B1: signal values are used as-is; missing TP → fixed RR).
-4. Roulette trigger scope and baseline (B2: account-wide +3% from epoch, per-source steps).
-5. Loss-step behavior and caps (max 3 steps, max 2.0% risk per order set per A4).
-6. Single owner or multiple users (B4: single owner in v1).
-7. Which AI keys exist, and whether AI may auto-complete missing stops or only suggest (B5: default off; policy per source).
+**Status: ANSWERED by owner (2026-11-15). Awaiting explicit Phase 3 approval.**
 
-**Gate: approval required before Phase 1 implementation begins.**
+1. **Default stop distance per symbol:** ATR-based SL, M5 timeframe, period 14, multiplier 1.5. Applied only when an incoming signal has no SL. A valid SL explicitly provided by the signal is always preserved. Position volume is recalculated using the actual SL distance and configured risk. Invalid SL values are rejected; broker stop-level restrictions are respected. Demo and production symbol whitelists are kept separate; no additional symbols enabled automatically; Bitcoin and XAUUSD are NOT treated as interchangeable. Explicit symbol approval required before live execution is ever enabled.
+2. **Remote-access tunnel:** Tailscale proposed as the private remote-access option. FastAPI service must NOT be exposed publicly. Authentication mandatory.
+3. **TP source policy (B1):** Signal values (entry, SL, TP1-TP3) are used as-is. Missing stop -> default stop (ATR-based above). No TP at all -> fixed reward-to-risk target (default 1:3, editable, ON). Partial TPs kept exactly as provided. filled_fields recorded per signal.
+4. **Roulette trigger scope and baseline (B2):** +3% trigger measured on total account profit at signal-receipt time (current equity - baseline equity) / baseline equity. Baseline = equity when engine first started ("epoch"). Owner can reset epoch from dashboard. Roulette steps still independent per Telegram source. Step size, caps and loss behavior per A4 (max 3 steps, max 2.0% risk per order set).
+5. **Loss-step behavior and caps:** Win -> +1 step (capped at max step 3); Loss -> -1 step (floored at 1). Max risk per order set 2.0%, cannot exceed account-level limits.
+6. **Single owner or multiple users (B4):** Single owner only in v1. Role model kept in schema for future but no multi-user UI shown.
+7. **AI keys and automation:** All API keys stored only through Windows Credential Manager / keyring. Never hardcoded or committed. AI features disabled until explicitly configured. Suggest-only by default. No autonomous code changes, trade decisions, or order execution. Explicit human approval required for consequential actions.
+
+**Gate: approval required before Phase 3 (Telegram reader) implementation begins.**
