@@ -87,9 +87,9 @@
 - [x] `engine/api/status.py` — read-only status builder (no order_send path)
 - [x] `GET /api/v1/status` — authenticated, read-only engine/mode/adapter/services snapshot
 - [x] `GET /ui` — local read-only HTML shell (token in header, localhost only)
-- [x] `GET /api/v1/sources`, `/signals`, `/signal-decisions`, `/roulette-states`, `/audit-log` — authenticated read-only data endpoints
-- [x] `tests/test_api_status.py`, `tests/test_api_readonly.py` — Phase 5 API coverage
-- [ ] Remaining pages/controls (richer UI, roulette trigger view/reset workflow, audit filters, pagination UX)
+- [x] `GET /api/v1/sources`, `/signals`, `/signal-decisions`, `/orders`, `/order-sets`, `/order-sets/{id}/sub-orders`, `/positions`, `/roulette-states`, `/audit-log` — authenticated read-only data endpoints
+- [x] `tests/test_api_status.py`, `tests/test_api_readonly.py` — Phase 5 API coverage (6 passed)
+- [ ] Remaining pages/controls (richer UI, roulette trigger/limits snapshots, audit filters, pagination UX)
 - [ ] Desktop shell integration
 
 ## Phase 6–7 (NOT STARTED)
