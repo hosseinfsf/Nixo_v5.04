@@ -86,23 +86,56 @@ class EAConflictGuard:
             return None
 
     def conflict(self) -> Optional[dict]:
-        """Return conflict details if EA is active with same magic, else None."""
+        """Return conflict details if EA would conflict with engine order placement.
+
+        Conflict conditions (any one triggers a block):
+        - EA is active (running/active/online) with the same magic as the engine
+        - EA signal intake is enabled (signal_intake == true)
+        - EA is in EXTERNAL mode (trade_mode == "EXTERNAL" or mode == "external")
+        - EA system_enabled == true (EA is managing trades itself)
+        """
         status = self.read_status()
         if status is None:
             return None
+
         ea_magic = status.get("magic")
         ea_state = status.get("state", "stopped")
         ea_login = status.get("login")
+        ea_trade_mode = status.get("trade_mode", "")
+        ea_mode = status.get("mode", "")
+        ea_signal_intake = status.get("signal_intake", False)
+        ea_system_enabled = status.get("system_enabled", False)
+
+        reasons: list[str] = []
+
+        # 1. Same magic + active EA
         if ea_magic == self.engine_magic and ea_state in ("running", "active", "online"):
-            return {
-                "conflict": True,
-                "ea_magic": ea_magic,
-                "engine_magic": self.engine_magic,
-                "ea_state": ea_state,
-                "ea_login": ea_login,
-                "message": "MT5 EA active with same magic; engine order placement blocked",
-            }
-        return None
+            reasons.append("same_magic_active")
+
+        # 2. EA signal intake enabled (EA is consuming signals itself)
+        if ea_signal_intake is True:
+            reasons.append("ea_signal_intake_enabled")
+
+        # 3. EA in EXTERNAL mode (external trade management)
+        if str(ea_trade_mode).upper() == "EXTERNAL" or str(ea_mode).lower() == "external":
+            reasons.append("ea_external_mode")
+
+        # 4. EA system_enabled (EA managing trades independently)
+        if ea_system_enabled is True:
+            reasons.append("ea_system_enabled")
+
+        if not reasons:
+            return None
+
+        return {
+            "conflict": True,
+            "ea_magic": ea_magic,
+            "engine_magic": self.engine_magic,
+            "ea_state": ea_state,
+            "ea_login": ea_login,
+            "reasons": reasons,
+            "message": "EA conflict: " + ", ".join(reasons) + "; engine order placement blocked",
+        }
 
     def is_blocked(self) -> bool:
         return self.conflict() is not None

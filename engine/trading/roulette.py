@@ -107,14 +107,57 @@ class RouletteManager:
 
     def get_state(self, source_id: str) -> RouletteState:
         if source_id not in self._states:
-            self._states[source_id] = RouletteState(
-                source_id=source_id,
-                model=self.config.model,
-                step=1,
-                max_step=self.config.max_steps,
-                activated=False,
-            )
+            # Try to restore from DB first
+            row = self.repos.get_roulette_state(source_id)
+            if row is not None:
+                self._states[source_id] = RouletteState(
+                    source_id=row["source_id"],
+                    model=row["model"],
+                    step=row["step"],
+                    max_step=row["max_step"],
+                    activated=bool(row["activated"]),
+                    last_updated=row["last_updated"],
+                )
+            else:
+                self._states[source_id] = RouletteState(
+                    source_id=source_id,
+                    model=self.config.model,
+                    step=1,
+                    max_step=self.config.max_steps,
+                    activated=False,
+                )
         return self._states[source_id]
+
+    def restore_from_db(self) -> int:
+        """Load all persisted roulette states from SQLite into memory cache.
+
+        Returns the number of states restored.
+        """
+        count = 0
+        for row in self.repos.list_roulette_states():
+            self._states[row["source_id"]] = RouletteState(
+                source_id=row["source_id"],
+                model=row["model"],
+                step=row["step"],
+                max_step=row["max_step"],
+                activated=bool(row["activated"]),
+                last_updated=row["last_updated"],
+            )
+            count += 1
+        log.info("Restored %d roulette states from DB", count)
+        return count
+
+    def _persist_state(self, state: RouletteState) -> None:
+        if self.repos is None:
+            return
+        self.repos.upsert_roulette_state({
+            "source_id": state.source_id,
+            "model": state.model,
+            "step": state.step,
+            "max_step": state.max_step,
+            "activated": state.activated,
+            "last_updated": state.last_updated,
+        })
 
     def set_config(self, config: RouletteConfig) -> None:
         self.config = config
@@ -122,6 +165,7 @@ class RouletteManager:
         for state in self._states.values():
             state.max_step = config.max_steps
             state.step = min(state.step, config.max_steps)
+            self._persist_state(state)
 
     def is_activated_for_account(self, current_equity: float) -> bool:
         return self.account_trigger.check_activate(current_equity)
@@ -192,6 +236,7 @@ class RouletteManager:
             action = "loss"
 
         state.last_updated = now_unix()
+        self._persist_state(state)
         return {
             "source_id": source_id,
             "activated": True,
@@ -205,12 +250,14 @@ class RouletteManager:
         state = self.get_state(source_id)
         state.activated = True
         state.last_updated = now_unix()
+        self._persist_state(state)
 
     def deactivate_source(self, source_id: str) -> None:
         state = self.get_state(source_id)
         state.activated = False
         state.step = 1
         state.last_updated = now_unix()
+        self._persist_state(state)
 
     def all_states(self) -> dict[str, RouletteState]:
         return dict(self._states)

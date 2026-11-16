@@ -14,10 +14,11 @@ class DedupeStore:
         self.db = db
 
     def is_processed(self, source_id: str, external_message_id: str) -> bool:
-        # Check signal_events for this source+message
+        # Check signal_events for this source+message (stored as signal_id)
+        signal_id = f"{source_id}:{external_message_id}"
         row = self.db.execute(
-            "SELECT 1 FROM signal_events WHERE source_id = ? AND id = ? LIMIT 1",
-            (source_id, f"{source_id}:{external_message_id}"),
+            "SELECT 1 FROM signal_events WHERE signal_id = ? LIMIT 1",
+            (signal_id,),
         ).fetchone()
         return row is not None
 

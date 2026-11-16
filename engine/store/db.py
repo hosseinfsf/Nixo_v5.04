@@ -16,7 +16,7 @@ from engine.core.errors import StoreError
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # Full schema for version 1 (initial). All tables.
 INITIAL_SCHEMA = """
@@ -243,10 +243,167 @@ CREATE INDEX IF NOT EXISTS idx_orders_ticket ON orders(ticket);
 CREATE INDEX IF NOT EXISTS idx_positions_symbol ON positions_ref(symbol);
 CREATE INDEX IF NOT EXISTS idx_ai_calls_task ON ai_calls(task);
 CREATE INDEX IF NOT EXISTS idx_system_events_created ON system_events(created_at);
+
+CREATE TABLE IF NOT EXISTS signal_decisions (
+    id TEXT PRIMARY KEY,
+    signal_id TEXT NOT NULL UNIQUE,
+    source_id TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    reason TEXT,
+    default_stop_applied INTEGER NOT NULL DEFAULT 0,
+    tp_filled INTEGER NOT NULL DEFAULT 0,
+    filled_fields TEXT NOT NULL DEFAULT '[]',
+    signal_json TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_signal_decisions_signal ON signal_decisions(signal_id);
+CREATE INDEX IF NOT EXISTS idx_signal_decisions_decision ON signal_decisions(decision);
+
+CREATE TABLE IF NOT EXISTS order_sets (
+    id TEXT PRIMARY KEY,
+    signal_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    source_alias TEXT,
+    symbol TEXT NOT NULL,
+    side TEXT NOT NULL,
+    total_volume REAL NOT NULL,
+    magic INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_order_sets_signal ON order_sets(signal_id);
+CREATE INDEX IF NOT EXISTS idx_order_sets_status ON order_sets(status);
+
+CREATE TABLE IF NOT EXISTS sub_orders (
+    id TEXT PRIMARY KEY,
+    order_set_id TEXT NOT NULL,
+    signal_id TEXT NOT NULL,
+    sub_index INTEGER NOT NULL,
+    side TEXT NOT NULL,
+    type TEXT NOT NULL,
+    volume REAL NOT NULL,
+    price REAL,
+    sl REAL,
+    tp REAL,
+    comment TEXT,
+    magic INTEGER NOT NULL,
+    signal_ref_id TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    ticket INTEGER,
+    filled_volume REAL NOT NULL DEFAULT 0.0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sub_orders_set ON sub_orders(order_set_id);
+CREATE INDEX IF NOT EXISTS idx_sub_orders_signal ON sub_orders(signal_id);
+CREATE INDEX IF NOT EXISTS idx_sub_orders_ticket ON sub_orders(ticket);
+
+CREATE TABLE IF NOT EXISTS roulette_states (
+    source_id TEXT PRIMARY KEY,
+    model TEXT NOT NULL,
+    step INTEGER NOT NULL DEFAULT 1,
+    max_step INTEGER NOT NULL DEFAULT 3,
+    activated INTEGER NOT NULL DEFAULT 0,
+    last_updated INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS trade_history (
+    id TEXT PRIMARY KEY,
+    login INTEGER NOT NULL,
+    symbol TEXT NOT NULL,
+    type TEXT NOT NULL,
+    volume REAL NOT NULL,
+    price REAL NOT NULL,
+    profit REAL NOT NULL,
+    time INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_trade_history_login_time ON trade_history(login, time);
+"""
+
+V2_SCHEMA = """
+CREATE TABLE IF NOT EXISTS signal_decisions (
+    id TEXT PRIMARY KEY,
+    signal_id TEXT NOT NULL UNIQUE,
+    source_id TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    reason TEXT,
+    default_stop_applied INTEGER NOT NULL DEFAULT 0,
+    tp_filled INTEGER NOT NULL DEFAULT 0,
+    filled_fields TEXT NOT NULL DEFAULT '[]',
+    signal_json TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_signal_decisions_signal ON signal_decisions(signal_id);
+CREATE INDEX IF NOT EXISTS idx_signal_decisions_decision ON signal_decisions(decision);
+
+CREATE TABLE IF NOT EXISTS order_sets (
+    id TEXT PRIMARY KEY,
+    signal_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    source_alias TEXT,
+    symbol TEXT NOT NULL,
+    side TEXT NOT NULL,
+    total_volume REAL NOT NULL,
+    magic INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_order_sets_signal ON order_sets(signal_id);
+CREATE INDEX IF NOT EXISTS idx_order_sets_status ON order_sets(status);
+
+CREATE TABLE IF NOT EXISTS sub_orders (
+    id TEXT PRIMARY KEY,
+    order_set_id TEXT NOT NULL,
+    signal_id TEXT NOT NULL,
+    sub_index INTEGER NOT NULL,
+    side TEXT NOT NULL,
+    type TEXT NOT NULL,
+    volume REAL NOT NULL,
+    price REAL,
+    sl REAL,
+    tp REAL,
+    comment TEXT,
+    magic INTEGER NOT NULL,
+    signal_ref_id TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    ticket INTEGER,
+    filled_volume REAL NOT NULL DEFAULT 0.0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sub_orders_set ON sub_orders(order_set_id);
+CREATE INDEX IF NOT EXISTS idx_sub_orders_signal ON sub_orders(signal_id);
+CREATE INDEX IF NOT EXISTS idx_sub_orders_ticket ON sub_orders(ticket);
+
+CREATE TABLE IF NOT EXISTS roulette_states (
+    source_id TEXT PRIMARY KEY,
+    model TEXT NOT NULL,
+    step INTEGER NOT NULL DEFAULT 1,
+    max_step INTEGER NOT NULL DEFAULT 3,
+    activated INTEGER NOT NULL DEFAULT 0,
+    last_updated INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS trade_history (
+    id TEXT PRIMARY KEY,
+    login INTEGER NOT NULL,
+    symbol TEXT NOT NULL,
+    type TEXT NOT NULL,
+    volume REAL NOT NULL,
+    price REAL NOT NULL,
+    profit REAL NOT NULL,
+    time INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_trade_history_login_time ON trade_history(login, time);
 """
 
 MIGRATIONS: list[tuple[int, str]] = [
     (1, INITIAL_SCHEMA),
+    (2, V2_SCHEMA),
 ]
 
 
@@ -695,6 +852,212 @@ class Repositories:
             "SELECT * FROM auth_users WHERE username = ?", (username,)
         ).fetchone()
         return dict(row) if row else None
+
+    # -- signal_decisions --
+    def upsert_signal_decision(self, decision: dict[str, Any]) -> None:
+        now = now_unix()
+        self.db.execute(
+            """
+            INSERT INTO signal_decisions (id, signal_id, source_id, decision, reason,
+                default_stop_applied, tp_filled, filled_fields, signal_json, created_at, updated_at)
+            VALUES (:id, :signal_id, :source_id, :decision, :reason,
+                :default_stop_applied, :tp_filled, :filled_fields, :signal_json, :created_at, :updated_at)
+            ON CONFLICT(signal_id) DO UPDATE SET
+                decision=excluded.decision, reason=excluded.reason,
+                default_stop_applied=excluded.default_stop_applied, tp_filled=excluded.tp_filled,
+                filled_fields=excluded.filled_fields, signal_json=excluded.signal_json,
+                updated_at=excluded.updated_at
+            """,
+            {
+                "id": decision.get("id") or f"dec:{decision['signal_id']}",
+                "signal_id": decision["signal_id"],
+                "source_id": decision["source_id"],
+                "decision": decision["decision"],
+                "reason": decision.get("reason"),
+                "default_stop_applied": 1 if decision.get("default_stop_applied") else 0,
+                "tp_filled": 1 if decision.get("tp_filled") else 0,
+                "filled_fields": json.dumps(decision.get("filled_fields", [])),
+                "signal_json": json.dumps(decision.get("signal_json", {})),
+                "created_at": now,
+                "updated_at": now,
+            },
+        )
+        self.db.commit()
+
+    def get_signal_decision(self, signal_id: str) -> Optional[dict[str, Any]]:
+        row = self.db.execute(
+            "SELECT * FROM signal_decisions WHERE signal_id = ?", (signal_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def list_signal_decisions(self, decision: Optional[str] = None, limit: int = 100) -> list[dict[str, Any]]:
+        if decision:
+            rows = self.db.execute(
+                "SELECT * FROM signal_decisions WHERE decision = ? ORDER BY created_at DESC LIMIT ?",
+                (decision, limit),
+            ).fetchall()
+        else:
+            rows = self.db.execute(
+                "SELECT * FROM signal_decisions ORDER BY created_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    # -- order_sets --
+    def upsert_order_set(self, order_set: dict[str, Any]) -> None:
+        now = now_unix()
+        self.db.execute(
+            """
+            INSERT INTO order_sets (id, signal_id, source_id, source_alias, symbol, side,
+                total_volume, magic, status, created_at, updated_at)
+            VALUES (:id, :signal_id, :source_id, :source_alias, :symbol, :side,
+                :total_volume, :magic, :status, :created_at, :updated_at)
+            ON CONFLICT(id) DO UPDATE SET
+                status=excluded.status, total_volume=excluded.total_volume,
+                updated_at=excluded.updated_at
+            """,
+            {
+                "id": order_set["id"],
+                "signal_id": order_set["signal_id"],
+                "source_id": order_set["source_id"],
+                "source_alias": order_set.get("source_alias"),
+                "symbol": order_set["symbol"],
+                "side": order_set["side"],
+                "total_volume": order_set["total_volume"],
+                "magic": order_set["magic"],
+                "status": order_set.get("status", "pending"),
+                "created_at": now,
+                "updated_at": now,
+            },
+        )
+        self.db.commit()
+
+    def get_order_set(self, order_set_id: str) -> Optional[dict[str, Any]]:
+        row = self.db.execute(
+            "SELECT * FROM order_sets WHERE id = ?", (order_set_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def list_order_sets(self, status: Optional[str] = None, limit: int = 100) -> list[dict[str, Any]]:
+        if status:
+            rows = self.db.execute(
+                "SELECT * FROM order_sets WHERE status = ? ORDER BY created_at DESC LIMIT ?",
+                (status, limit),
+            ).fetchall()
+        else:
+            rows = self.db.execute(
+                "SELECT * FROM order_sets ORDER BY created_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def update_order_set_status(self, order_set_id: str, status: str) -> None:
+        now = now_unix()
+        self.db.execute(
+            "UPDATE order_sets SET status = ?, updated_at = ? WHERE id = ?",
+            (status, now, order_set_id),
+        )
+        self.db.commit()
+
+    # -- sub_orders --
+    def upsert_sub_order(self, sub_order: dict[str, Any]) -> None:
+        now = now_unix()
+        self.db.execute(
+            """
+            INSERT INTO sub_orders (id, order_set_id, signal_id, sub_index, side, type, volume,
+                price, sl, tp, comment, magic, signal_ref_id, status, ticket, filled_volume,
+                created_at, updated_at)
+            VALUES (:id, :order_set_id, :signal_id, :sub_index, :side, :type, :volume,
+                :price, :sl, :tp, :comment, :magic, :signal_ref_id, :status, :ticket, :filled_volume,
+                :created_at, :updated_at)
+            ON CONFLICT(id) DO UPDATE SET
+                status=excluded.status, ticket=excluded.ticket,
+                filled_volume=excluded.filled_volume, sl=excluded.sl, tp=excluded.tp,
+                updated_at=excluded.updated_at
+            """,
+            {
+                "id": sub_order["id"],
+                "order_set_id": sub_order["order_set_id"],
+                "signal_id": sub_order["signal_id"],
+                "sub_index": sub_order["sub_index"],
+                "side": sub_order["side"],
+                "type": sub_order["type"],
+                "volume": sub_order["volume"],
+                "price": sub_order.get("price"),
+                "sl": sub_order.get("sl"),
+                "tp": sub_order.get("tp"),
+                "comment": sub_order.get("comment"),
+                "magic": sub_order["magic"],
+                "signal_ref_id": sub_order.get("signal_ref_id"),
+                "status": sub_order.get("status", "pending"),
+                "ticket": sub_order.get("ticket"),
+                "filled_volume": sub_order.get("filled_volume", 0.0),
+                "created_at": now,
+                "updated_at": now,
+            },
+        )
+        self.db.commit()
+
+    def get_sub_order(self, sub_order_id: str) -> Optional[dict[str, Any]]:
+        row = self.db.execute(
+            "SELECT * FROM sub_orders WHERE id = ?", (sub_order_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def list_sub_orders_by_set(self, order_set_id: str) -> list[dict[str, Any]]:
+        rows = self.db.execute(
+            "SELECT * FROM sub_orders WHERE order_set_id = ? ORDER BY sub_index",
+            (order_set_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def update_sub_order_status(self, sub_order_id: str, status: str, ticket: Optional[int] = None) -> None:
+        now = now_unix()
+        if ticket is not None:
+            self.db.execute(
+                "UPDATE sub_orders SET status = ?, ticket = ?, updated_at = ? WHERE id = ?",
+                (status, ticket, now, sub_order_id),
+            )
+        else:
+            self.db.execute(
+                "UPDATE sub_orders SET status = ?, updated_at = ? WHERE id = ?",
+                (status, now, sub_order_id),
+            )
+        self.db.commit()
+
+    # -- roulette_states --
+    def upsert_roulette_state(self, state: dict[str, Any]) -> None:
+        now = now_unix()
+        self.db.execute(
+            """
+            INSERT INTO roulette_states (source_id, model, step, max_step, activated, last_updated)
+            VALUES (:source_id, :model, :step, :max_step, :activated, :last_updated)
+            ON CONFLICT(source_id) DO UPDATE SET
+                model=excluded.model, step=excluded.step, max_step=excluded.max_step,
+                activated=excluded.activated, last_updated=excluded.last_updated
+            """,
+            {
+                "source_id": state["source_id"],
+                "model": state["model"],
+                "step": state["step"],
+                "max_step": state["max_step"],
+                "activated": 1 if state.get("activated") else 0,
+                "last_updated": now,
+            },
+        )
+        self.db.commit()
+
+    def get_roulette_state(self, source_id: str) -> Optional[dict[str, Any]]:
+        row = self.db.execute(
+            "SELECT * FROM roulette_states WHERE source_id = ?", (source_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def list_roulette_states(self) -> list[dict[str, Any]]:
+        rows = self.db.execute("SELECT * FROM roulette_states ORDER BY source_id").fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_roulette_state(self, source_id: str) -> None:
+        self.db.execute("DELETE FROM roulette_states WHERE source_id = ?", (source_id,))
+        self.db.commit()
 
 
 from typing import Optional
