@@ -103,9 +103,13 @@ def create_app(
         return {"items": items, "count": len(items)}
 
     @app.get("/api/v1/signals")
-    async def api_signals(status: Optional[str] = None, limit: int = 100, session=Depends(get_current_session)):
+    async def api_signals(
+        status: Optional[str] = None, limit: int = 100, offset: int = 0, session=Depends(get_current_session)
+    ):
         repos = _require_engine_repos()
-        items = repos.list_signals(status=status, limit=max(1, min(int(limit), 500)))
+        limit = max(1, min(int(limit), 500))
+        offset = max(0, int(offset))
+        items = repos.list_signals(status=status, limit=limit, offset=offset)
         for item in items:
             val = item.get("filled_fields")
             if isinstance(val, str):
@@ -113,12 +117,16 @@ def create_app(
                     item["filled_fields"] = json.loads(val)
                 except Exception:
                     pass
-        return {"items": items, "count": len(items)}
+        return {"items": items, "count": len(items), "limit": limit, "offset": offset}
 
     @app.get("/api/v1/signal-decisions")
-    async def api_signal_decisions(decision: Optional[str] = None, limit: int = 100, session=Depends(get_current_session)):
+    async def api_signal_decisions(
+        decision: Optional[str] = None, limit: int = 100, offset: int = 0, session=Depends(get_current_session)
+    ):
         repos = _require_engine_repos()
-        items = repos.list_signal_decisions(decision=decision, limit=max(1, min(int(limit), 500)))
+        limit = max(1, min(int(limit), 500))
+        offset = max(0, int(offset))
+        items = repos.list_signal_decisions(decision=decision, limit=limit, offset=offset)
         for item in items:
             for key in ("filled_fields", "signal_json"):
                 val = item.get(key)
@@ -127,7 +135,7 @@ def create_app(
                         item[key] = json.loads(val)
                     except Exception:
                         pass
-        return {"items": items, "count": len(items)}
+        return {"items": items, "count": len(items), "limit": limit, "offset": offset}
 
     @app.get("/api/v1/roulette")
     async def api_roulette(session=Depends(get_current_session)):
@@ -201,16 +209,24 @@ def create_app(
         return payload
 
     @app.get("/api/v1/orders")
-    async def api_orders(signal_id: Optional[str] = None, limit: int = 100, session=Depends(get_current_session)):
+    async def api_orders(
+        signal_id: Optional[str] = None, limit: int = 100, offset: int = 0, session=Depends(get_current_session)
+    ):
         repos = _require_engine_repos()
-        items = repos.list_orders(signal_id=signal_id, limit=max(1, min(int(limit), 500)))
-        return {"items": items, "count": len(items)}
+        limit = max(1, min(int(limit), 500))
+        offset = max(0, int(offset))
+        items = repos.list_orders(signal_id=signal_id, limit=limit, offset=offset)
+        return {"items": items, "count": len(items), "limit": limit, "offset": offset}
 
     @app.get("/api/v1/order-sets")
-    async def api_order_sets(status: Optional[str] = None, limit: int = 100, session=Depends(get_current_session)):
+    async def api_order_sets(
+        status: Optional[str] = None, limit: int = 100, offset: int = 0, session=Depends(get_current_session)
+    ):
         repos = _require_engine_repos()
-        items = repos.list_order_sets(status=status, limit=max(1, min(int(limit), 500)))
-        return {"items": items, "count": len(items)}
+        limit = max(1, min(int(limit), 500))
+        offset = max(0, int(offset))
+        items = repos.list_order_sets(status=status, limit=limit, offset=offset)
+        return {"items": items, "count": len(items), "limit": limit, "offset": offset}
 
     @app.get("/api/v1/order-sets/{order_set_id}/sub-orders")
     async def api_order_set_sub_orders(order_set_id: str, session=Depends(get_current_session)):
@@ -219,15 +235,25 @@ def create_app(
         return {"items": items, "count": len(items), "order_set_id": order_set_id}
 
     @app.get("/api/v1/positions")
-    async def api_positions(limit: int = 100, session=Depends(get_current_session)):
+    async def api_positions(limit: int = 100, offset: int = 0, session=Depends(get_current_session)):
         repos = _require_engine_repos()
-        items = repos.list_positions_ref(limit=max(1, min(int(limit), 500)))
-        return {"items": items, "count": len(items)}
+        limit = max(1, min(int(limit), 500))
+        offset = max(0, int(offset))
+        items = repos.list_positions_ref(limit=limit, offset=offset)
+        return {"items": items, "count": len(items), "limit": limit, "offset": offset}
 
     @app.get("/api/v1/audit-log")
-    async def api_audit_log(limit: int = 100, session=Depends(get_current_session)):
+    async def api_audit_log(
+        limit: int = 100,
+        offset: int = 0,
+        action: Optional[str] = None,
+        actor_id: Optional[str] = None,
+        session=Depends(get_current_session),
+    ):
         repos = _require_engine_repos()
-        items = repos.list_audit_log(limit=max(1, min(int(limit), 500)))
+        limit = max(1, min(int(limit), 500))
+        offset = max(0, int(offset))
+        items = repos.list_audit_log(limit=limit, offset=offset, action=action, actor_id=actor_id)
         for item in items:
             val = item.get("details_json")
             if isinstance(val, str):
@@ -235,7 +261,7 @@ def create_app(
                     item["details_json"] = json.loads(val)
                 except Exception:
                     pass
-        return {"items": items, "count": len(items)}
+        return {"items": items, "count": len(items), "limit": limit, "offset": offset, "action": action, "actor_id": actor_id}
 
     @app.get("/ui", response_class=HTMLResponse)
     async def ui_index():
@@ -270,8 +296,14 @@ def create_app(
     <input id="api" type="text" value="http://127.0.0.1:8000" />
     <label for="qstatus">Filter status/decision (optional)</label>
     <input id="qstatus" type="text" placeholder="e.g. received, accept, reject, pending" />
+    <label for="qaction">Audit action filter (optional)</label>
+    <input id="qaction" type="text" placeholder="e.g. test_action" />
+    <label for="qactor">Audit actor filter (optional)</label>
+    <input id="qactor" type="text" placeholder="e.g. owner" />
     <label for="qlimit">Limit</label>
     <input id="qlimit" type="number" value="50" min="1" max="500" />
+    <label for="qoffset">Offset</label>
+    <input id="qoffset" type="number" value="0" min="0" />
     <div class="row">
       <button data-path="/api/v1/status">Status</button>
       <button data-path="/api/v1/sources">Sources</button>
@@ -294,13 +326,21 @@ def create_app(
   <script>
     function withParams(basePath) {
       const q = document.getElementById('qstatus').value.trim();
+      const action = document.getElementById('qaction').value.trim();
+      const actor = document.getElementById('qactor').value.trim();
       const limit = document.getElementById('qlimit').value.trim() || '50';
+      const offset = document.getElementById('qoffset').value.trim() || '0';
       const url = new URL(basePath, 'http://x');
       if (!url.searchParams.has('limit')) url.searchParams.set('limit', limit);
+      if (!url.searchParams.has('offset') && offset !== '0') url.searchParams.set('offset', offset);
       if (q) {
         if (basePath.startsWith('/api/v1/signals')) url.searchParams.set('status', q);
         else if (basePath.startsWith('/api/v1/signal-decisions')) url.searchParams.set('decision', q);
         else if (basePath.startsWith('/api/v1/order-sets')) url.searchParams.set('status', q);
+      }
+      if (basePath.startsWith('/api/v1/audit-log')) {
+        if (action) url.searchParams.set('action', action);
+        if (actor) url.searchParams.set('actor_id', actor);
       }
       return url.pathname + (url.search || '');
     }

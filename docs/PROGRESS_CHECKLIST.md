@@ -89,7 +89,8 @@
 - [x] `GET /ui` — local read-only HTML shell (token in header, localhost only)
 - [x] `GET /api/v1/sources`, `/signals`, `/signal-decisions`, `/orders`, `/order-sets`, `/order-sets/{id}/sub-orders`, `/positions`, `/roulette`, `/roulette-states`, `/limits`, `/audit-log` — authenticated read-only data endpoints
 - [x] `tests/test_api_status.py`, `tests/test_api_readonly.py` — Phase 5 API coverage (6 passed)
-- [ ] Remaining pages/controls (richer UI tables/pagination UX, audit filters, engine-attached limits/trigger runtime snapshots)
+- [x] Basic pagination (`offset`/`limit`) and audit filters (`action`, `actor_id`) in read-only API/UI
+- [ ] Richer UI tables/UX, engine-attached runtime snapshots (roulette trigger/limits managers wired in engine), desktop shell integration
 - [ ] Desktop shell integration
 
 ## Phase 6–7 (NOT STARTED)

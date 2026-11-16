@@ -618,15 +618,17 @@ class Repositories:
         row = self.db.execute("SELECT * FROM signals WHERE id = ?", (signal_id,)).fetchone()
         return dict(row) if row else None
 
-    def list_signals(self, status: Optional[str] = None, limit: int = 100) -> list[dict[str, Any]]:
+    def list_signals(self, status: Optional[str] = None, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit), 500))
+        offset = max(0, int(offset))
         if status:
             rows = self.db.execute(
-                "SELECT * FROM signals WHERE status = ? ORDER BY received_at DESC LIMIT ?",
-                (status, limit),
+                "SELECT * FROM signals WHERE status = ? ORDER BY received_at DESC LIMIT ? OFFSET ?",
+                (status, limit, offset),
             ).fetchall()
         else:
             rows = self.db.execute(
-                "SELECT * FROM signals ORDER BY received_at DESC LIMIT ?", (limit,)
+                "SELECT * FROM signals ORDER BY received_at DESC LIMIT ? OFFSET ?", (limit, offset)
             ).fetchall()
         return [dict(r) for r in rows]
 
@@ -705,15 +707,17 @@ class Repositories:
         row = self.db.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
         return dict(row) if row else None
 
-    def list_orders(self, signal_id: Optional[str] = None, limit: int = 100) -> list[dict[str, Any]]:
+    def list_orders(self, signal_id: Optional[str] = None, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit), 500))
+        offset = max(0, int(offset))
         if signal_id:
             rows = self.db.execute(
-                "SELECT * FROM orders WHERE signal_id = ? ORDER BY created_at DESC LIMIT ?",
-                (signal_id, limit),
+                "SELECT * FROM orders WHERE signal_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                (signal_id, limit, offset),
             ).fetchall()
         else:
             rows = self.db.execute(
-                "SELECT * FROM orders ORDER BY created_at DESC LIMIT ?", (limit,)
+                "SELECT * FROM orders ORDER BY created_at DESC LIMIT ? OFFSET ?", (limit, offset)
             ).fetchall()
         return [dict(r) for r in rows]
 
@@ -756,10 +760,12 @@ class Repositories:
         ).fetchone()
         return dict(row) if row else None
 
-    def list_positions_ref(self, limit: int = 100) -> list[dict[str, Any]]:
+    def list_positions_ref(self, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit), 500))
+        offset = max(0, int(offset))
         rows = self.db.execute(
-            "SELECT * FROM positions_ref ORDER BY updated_at DESC LIMIT ?",
-            (max(1, min(int(limit), 500)),),
+            "SELECT * FROM positions_ref ORDER BY updated_at DESC LIMIT ? OFFSET ?",
+            (limit, offset),
         ).fetchall()
         return [dict(r) for r in rows]
 
@@ -834,10 +840,24 @@ class Repositories:
         )
         self.db.commit()
 
-    def list_audit_log(self, limit: int = 100) -> list[dict[str, Any]]:
+    def list_audit_log(
+        self, limit: int = 100, offset: int = 0, action: Optional[str] = None, actor_id: Optional[str] = None
+    ) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit), 500))
+        offset = max(0, int(offset))
+        clauses = []
+        params: list[Any] = []
+        if action:
+            clauses.append("action = ?")
+            params.append(action)
+        if actor_id:
+            clauses.append("actor_id = ?")
+            params.append(actor_id)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.extend([limit, offset])
         rows = self.db.execute(
-            "SELECT * FROM audit_log ORDER BY created_at DESC, id DESC LIMIT ?",
-            (max(1, min(int(limit), 500)),),
+            f"SELECT * FROM audit_log{where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+            tuple(params),
         ).fetchall()
         return [dict(r) for r in rows]
 
@@ -904,15 +924,17 @@ class Repositories:
         ).fetchone()
         return dict(row) if row else None
 
-    def list_signal_decisions(self, decision: Optional[str] = None, limit: int = 100) -> list[dict[str, Any]]:
+    def list_signal_decisions(self, decision: Optional[str] = None, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit), 500))
+        offset = max(0, int(offset))
         if decision:
             rows = self.db.execute(
-                "SELECT * FROM signal_decisions WHERE decision = ? ORDER BY created_at DESC LIMIT ?",
-                (decision, limit),
+                "SELECT * FROM signal_decisions WHERE decision = ? ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                (decision, limit, offset),
             ).fetchall()
         else:
             rows = self.db.execute(
-                "SELECT * FROM signal_decisions ORDER BY created_at DESC LIMIT ?", (limit,)
+                "SELECT * FROM signal_decisions ORDER BY created_at DESC LIMIT ? OFFSET ?", (limit, offset)
             ).fetchall()
         return [dict(r) for r in rows]
 
@@ -951,15 +973,17 @@ class Repositories:
         ).fetchone()
         return dict(row) if row else None
 
-    def list_order_sets(self, status: Optional[str] = None, limit: int = 100) -> list[dict[str, Any]]:
+    def list_order_sets(self, status: Optional[str] = None, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit), 500))
+        offset = max(0, int(offset))
         if status:
             rows = self.db.execute(
-                "SELECT * FROM order_sets WHERE status = ? ORDER BY created_at DESC LIMIT ?",
-                (status, limit),
+                "SELECT * FROM order_sets WHERE status = ? ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                (status, limit, offset),
             ).fetchall()
         else:
             rows = self.db.execute(
-                "SELECT * FROM order_sets ORDER BY created_at DESC LIMIT ?", (limit,)
+                "SELECT * FROM order_sets ORDER BY created_at DESC LIMIT ? OFFSET ?", (limit, offset)
             ).fetchall()
         return [dict(r) for r in rows]
 
