@@ -132,6 +132,16 @@ def test_readonly_endpoints_return_data():
         assert r.status_code == 200
         assert r.json()["count"] >= 1
 
+        r = client.get("/api/v1/roulette", headers=_auth(session))
+        assert r.status_code == 200
+        body = r.json()
+        assert body.get("order_send") is False
+        assert body.get("states", {}).get("count", 0) >= 1
+
+        r = client.get("/api/v1/limits", headers=_auth(session))
+        assert r.status_code == 200
+        assert r.json().get("order_send") is False
+
         r = client.get("/api/v1/orders", headers=_auth(session))
         assert r.status_code == 200
         assert r.json()["count"] >= 1

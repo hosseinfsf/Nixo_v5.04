@@ -129,11 +129,76 @@ def create_app(
                         pass
         return {"items": items, "count": len(items)}
 
+    @app.get("/api/v1/roulette")
+    async def api_roulette(session=Depends(get_current_session)):
+        # Read-only snapshot: per-source states from DB plus config/trigger hints if engine exposes them.
+        eng = _get_engine()
+        repos = _require_engine_repos()
+        states = repos.list_roulette_states()
+        trigger = None
+        config = None
+        if eng is not None:
+            rm = getattr(eng, "roulette_manager", None)
+            if rm is not None:
+                try:
+                    config = getattr(rm, "config", None)
+                    if config is not None and hasattr(config, "__dict__"):
+                        config = dict(config.__dict__)
+                    trig = getattr(rm, "account_trigger", None)
+                    if trig is not None and hasattr(trig, "__dict__"):
+                        trigger = dict(trig.__dict__)
+                except Exception:
+                    pass
+            if config is None and hasattr(eng, "config"):
+                try:
+                    cfg = eng.config
+                    config = {
+                        "mode": cfg.get("engine.mode"),
+                        "base_risk_pct": cfg.get("trading.base_risk_pct"),
+                    }
+                except Exception:
+                    config = None
+        return {
+            "config": config,
+            "account_trigger": trigger,
+            "states": {"items": states, "count": len(states)},
+            "read_only": True,
+            "order_send": False,
+        }
+
     @app.get("/api/v1/roulette-states")
     async def api_roulette_states(session=Depends(get_current_session)):
         repos = _require_engine_repos()
         items = repos.list_roulette_states()
         return {"items": items, "count": len(items)}
+
+    @app.get("/api/v1/limits")
+    async def api_limits(session=Depends(get_current_session)):
+        # Read-only snapshot of limits config/health; no trading side effects.
+        eng = _get_engine()
+        payload = {"read_only": True, "order_send": False, "available": False}
+        if eng is not None:
+            lm = getattr(eng, "limit_manager", None)
+            if lm is not None:
+                try:
+                    payload["available"] = True
+                    cfg = getattr(lm, "config", None)
+                    payload["config"] = dict(cfg.__dict__) if cfg is not None and hasattr(cfg, "__dict__") else None
+                    payload["health"] = lm.health() if hasattr(lm, "health") else None
+                except Exception:
+                    payload["available"] = False
+            if hasattr(eng, "config"):
+                try:
+                    cfg = eng.config
+                    payload.setdefault("settings", {})
+                    payload["settings"] = {
+                        "max_open_positions": cfg.get("trading.max_open_positions"),
+                        "max_open_risk_pct": cfg.get("trading.max_open_risk_pct"),
+                        "max_daily_loss_pct": cfg.get("trading.max_daily_loss_pct"),
+                    }
+                except Exception:
+                    pass
+        return payload
 
     @app.get("/api/v1/orders")
     async def api_orders(signal_id: Optional[str] = None, limit: int = 100, session=Depends(get_current_session)):
@@ -215,7 +280,9 @@ def create_app(
       <button data-path="/api/v1/orders">Orders</button>
       <button data-path="/api/v1/order-sets">Order sets</button>
       <button data-path="/api/v1/positions">Positions (ref)</button>
+      <button data-path="/api/v1/roulette">Roulette</button>
       <button data-path="/api/v1/roulette-states">Roulette states</button>
+      <button data-path="/api/v1/limits">Limits</button>
       <button data-path="/api/v1/audit-log">Audit log</button>
       <button data-path="/api/v1/health" data-public="1">Health (public)</button>
     </div>
