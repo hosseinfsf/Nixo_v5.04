@@ -324,6 +324,8 @@ def create_app(
     <pre id="out">{ "hint": "Select a view. Token required except Health." }</pre>
   </div>
   <script>
+    let lastPath = '/api/v1/status';
+    let lastPublic = false;
     function withParams(basePath) {
       const q = document.getElementById('qstatus').value.trim();
       const action = document.getElementById('qaction').value.trim();
@@ -332,7 +334,7 @@ def create_app(
       const offset = document.getElementById('qoffset').value.trim() || '0';
       const url = new URL(basePath, 'http://x');
       if (!url.searchParams.has('limit')) url.searchParams.set('limit', limit);
-      if (!url.searchParams.has('offset') && offset !== '0') url.searchParams.set('offset', offset);
+      if (offset && offset !== '0') url.searchParams.set('offset', offset);
       if (q) {
         if (basePath.startsWith('/api/v1/signals')) url.searchParams.set('status', q);
         else if (basePath.startsWith('/api/v1/signal-decisions')) url.searchParams.set('decision', q);
@@ -345,10 +347,12 @@ def create_app(
       return url.pathname + (url.search || '');
     }
     async function load(path, isPublic) {
+      lastPath = path; lastPublic = !!isPublic;
       const token = document.getElementById('token').value.trim();
       const base = document.getElementById('api').value.trim().replace(/\\/$/, '');
       const out = document.getElementById('out');
       const pathEl = document.getElementById('path');
+      const pageInfo = document.getElementById('pageInfo');
       const finalPath = isPublic ? path : withParams(path);
       pathEl.textContent = finalPath;
       if (!isPublic && !token) { out.textContent = JSON.stringify({ error: "token required" }, null, 2); return; }
@@ -360,12 +364,28 @@ def create_app(
         let body;
         try { body = JSON.parse(text); } catch { body = { raw: text }; }
         out.textContent = JSON.stringify({ status: res.status, body }, null, 2);
+        const lim = body && body.limit ? body.limit : (parseInt(document.getElementById('qlimit').value || '50', 10));
+        const off = body && typeof body.offset !== 'undefined' ? body.offset : (parseInt(document.getElementById('qoffset').value || '0', 10));
+        const cnt = body && typeof body.count !== 'undefined' ? body.count : null;
+        pageInfo.textContent = (cnt !== null) ? ('count=' + cnt + ' limit=' + lim + ' offset=' + off) : '';
       } catch (e) {
         out.textContent = JSON.stringify({ error: String(e) }, null, 2);
       }
     }
     document.querySelectorAll('button[data-path]').forEach(btn => {
       btn.addEventListener('click', () => load(btn.dataset.path, btn.dataset.public === '1'));
+    });
+    document.getElementById('prevBtn').addEventListener('click', () => {
+      const limit = Math.max(1, parseInt(document.getElementById('qlimit').value || '50', 10));
+      const off = Math.max(0, parseInt(document.getElementById('qoffset').value || '0', 10) - limit);
+      document.getElementById('qoffset').value = String(off);
+      load(lastPath, lastPublic);
+    });
+    document.getElementById('nextBtn').addEventListener('click', () => {
+      const limit = Math.max(1, parseInt(document.getElementById('qlimit').value || '50', 10));
+      const off = Math.max(0, parseInt(document.getElementById('qoffset').value || '0', 10) + limit);
+      document.getElementById('qoffset').value = String(off);
+      load(lastPath, lastPublic);
     });
   </script>
 </body>
