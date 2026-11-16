@@ -1,7 +1,10 @@
 # Nixo Command Center — TEST_REPORT.md
 
 **Batch 1: Phase 1 + Phase 2** (Engine Core + MT5 Adapter / DRY-RUN)
-**Date:** 2026-11-14
+**Batch 2: Phase 3** (Telegram Reader Mock)
+**Batch 3: Phase 4** (Trading Core + Persistence / DRY-RUN)
+**Batch 4: Phase 4.1 + Phase 5** (Roulette Spec + UI Status API / DRY-RUN)
+**Date:** 2026-11-16
 **Environment:** Windows 11, Python 3.14.0, engine venv at `.venv`
 
 ## Test Summary
@@ -14,9 +17,14 @@
 | Telegram reader mock (Phase 3) | `.venv\Scripts\python.exe -m pytest tests/test_telegram_mock.py tests/test_classify_extended.py tests/test_parse_extended.py tests/test_expiry_dedupe.py --asyncio-mode=auto` | All pass | 32 passed, 0 failed | PASS |
 | Legacy bridge tests (backward compat) | `bridge\.venv\Scripts\python.exe -m pytest tests/test_signal_bridge.py tests/test_control_protocol.py` | All pass | 19 passed, 0 failed | PASS |
 | Bridge self-test | `bridge\.venv\Scripts\python.exe bridge/signal_bridge.py --self-test` | PASS | PASS | PASS |
+| Phase 4 trading core (DRY-RUN) | `.venv\Scripts\python.exe -m pytest tests/test_trading_phase4.py tests/test_e2e_dryrun.py` | All pass | 61 passed, 0 failed | PASS |
+| Phase 4.1 regression (store/pipeline/adapters/bridge) | `.venv\Scripts\python.exe -m pytest tests/test_store.py tests/test_classify.py tests/test_classify_extended.py tests/test_parse.py tests/test_parse_extended.py tests/test_sizing.py tests/test_fake_adapter.py tests/test_telegram_mock.py tests/test_expiry_dedupe.py tests/test_mt5_adapter.py tests/test_signal_bridge.py tests/test_control_protocol.py` | All pass | 104 passed, 0 failed | PASS |
+| Phase 4.1 auth/config | `.venv\Scripts\python.exe -m pytest tests/test_auth.py tests/test_config.py` | All pass | 8 passed, 0 failed | PASS |
+| Phase 5 API status (read-only) | `.venv\Scripts\python.exe -m pytest tests/test_api_status.py` | All pass | 3 passed, 0 failed | PASS |
 
-**Total new engine tests: 115 passed, 0 failed** (Phase 1: 43, Phase 2: 21, Phase 3: 32 + cross-cutting)
-**Total legacy tests: 19 passed, 0 failed**
+**Engine/bridge tests (committed batches): 173 passed, 0 failed** (Phase 1: 43, Phase 2: 21, Phase 3: 32, Phase 4: 65, Phase 5: 3, cross-cutting/legacy engine-side as listed)
+**Legacy bridge tests: 19 passed, 0 failed**
+**Total collected (test modules): 173** (plus `tests/test_signal_bridge.py` and `tests/test_control_protocol.py` also runnable in legacy bridge venv)
 
 ## Test Details
 
@@ -130,27 +138,7 @@
 - dedupe_persists_across_restart_simulation: dedupe survives DB restart — PASS
 - dedupe_per_source_independent: per-source dedupe — PASS
 
-## NOT VERIFIED / NOT IMPLEMENTED
-
-| Item | Reason |
-| --- | --- |
-| Live MT5 connection (MT5Adapter.initialize with real terminal) | MetaTrader5 package not installed; no MT5 terminal available. Adapter degrades gracefully (marks NOT VERIFIED). |
-| order_send on MT5Adapter | Disabled by design in DRY-RUN. Raises AdapterError if called. Gate approval required before enabling. |
-| DEMO/REAL mode order execution | Not implemented in Batch 1 (DRY-RUN only). Gate approval required for Phase 2 demo and Phase 4 demo acceptance. |
-| Telegram reader (Phase 3) | Not started. Will use mocked/controlled sessions initially. |
-| UI / desktop dashboard (Phases 5-7) | Not started. |
-| Diagnostics self-test (Phase 7) | Not started. |
-| AI Center (Phase 6) | Not started. |
-
-## Safety Gates Verified
-
-- **No order_send in Batch 1:** MT5Adapter.order_send raises AdapterError. FakeAdapter.order_send returns dry_run=True only.
-- **DRY-RUN default:** engine mode defaults to `dry_run`. Full pipeline runs (order_check only), no orders placed.
-- **Legacy bridge untouched:** `bridge/`, `mt5/*.mq5`, `config/sources.json`, `NixoBridge/` paths unchanged. Legacy tests still pass (19/19).
-- **Secrets not committed:** `.env.local`, `*.session` are gitignored. No secrets in code, logs, or tests.
-- **Backward compatibility:** `config/sources.json` import on first run implemented; legacy bridge keeps working.
-
-## B7 Configuration Decisions (ANSWERED by owner 2026-11-15 — awaiting Phase 3 approval)
+## B7 Configuration Decisions (ANSWERED by owner 2026-11-15)
 
 | Item | Decision |
 | --- | --- |
@@ -164,14 +152,14 @@
 
 ## Phase 3 Design Status
 
-**Design complete (`docs/PHASE3_DESIGN.md`) — implementation NOT started.**
+**Design and mocked implementation complete (`docs/PHASE3_DESIGN.md`, `engine/adapters/sources/`). Real Telegram provider NOT started.**
 
-Covered in design doc:
-- Telegram reader architecture (SourceProvider interface, mock + real Telethon provider)
+Covered:
+- Telegram reader architecture (SourceProvider interface, mock + planned real Telethon provider)
 - Mock session design (canned RawMessage fixtures, no network)
 - Message parsing and editing behavior (classification order, EN/FA parser, filled_fields, geometry)
 - Signal expiration and deduplication rules (per-channel validity default 180s, persisted dedupe)
-- Reconnect and session recovery behavior (backoff + jitter, watchdog, startup boundary, no backfill)
+- Reconnect and session recovery behavior (specified; real provider gated)
 - Channel-specific signal validity configuration (per-source signal_validity_seconds)
 - Audit logging and error recovery plan (audit_log table, system_events, WebSocket stream)
 
@@ -180,17 +168,24 @@ Covered in design doc:
 - No real MT5 orders. No changes to existing EA or legacy Bridge.
 - All safety gates preserved (DRY-RUN, no order_send, auth mandatory, secrets in keyring).
 
+## Phase 4 / 4.1 / 5 Status (DRY-RUN)
+
+- **Phase 4:** Trading core implemented — `position_manager`, `roulette`, `limits`, `reconciliation`, pipeline defaults; E2E DRY-RUN and failure-injection tests (`tests/test_trading_phase4.py`, `tests/test_e2e_dryrun.py`).
+- **Phase 4.1:** SQLite v2 persistence + restore, EA conflict guard hardening, `docs/ROULETTE_SPEC.md`, `reuse_last_tp` behavior confirmed, BE/ATR trailing respect `stops_level`. Tag: `phase4-dryrun` (`209ab27`).
+- **Phase 5 (in progress):** Read-only authenticated status API (`GET /api/v1/status`, `engine/api/status.py`) and local UI shell (`GET /ui`) added; no trading controls, no `order_send`.
+
 ## NOT VERIFIED / NOT IMPLEMENTED
 
 | Item | Reason |
 | --- | --- |
-| Live MT5 connection (MT5Adapter.initialize with real terminal) | MetaTrader5 package not installed; no MT5 terminal available. Adapter degrades gracefully (NOT VERIFIED). |
-| order_send on MT5Adapter | Disabled by design in DRY-RUN. Raises AdapterError if called. Gate approval required before enabling. |
-| DEMO/REAL mode order execution | Not implemented in Batch 1 (DRY-RUN only). Gate approval required for Phase 2 demo and Phase 4 demo acceptance. |
-| Telegram reader mock (Phase 3) | Implemented with canned fixtures; verified by 32 tests. Real Telethon provider NOT started (no real login/network). |
-| UI / desktop dashboard (Phases 5-7) | Not started. |
-| Diagnostics self-test (Phase 7) | Not started. |
+| Live MT5 connection (MT5Adapter.initialize with real terminal) | MetaTrader5 package not installed / no MT5 terminal in this environment. Adapter degrades gracefully. |
+| order_send on MT5Adapter (demo/real) | Disabled by design in DRY-RUN. Requires explicit gate approval. |
+| DEMO/REAL mode order execution | Not enabled. Demo acceptance and real execution require separate approvals. |
+| Real Telethon provider / real Telegram login / live polling | Not started. Gated on separate owner approval for real Telegram connectivity. |
+| UI / desktop dashboard remaining pages (sources, signals, roulette controls, audit) | Phase 5 started (read-only shell only). |
+| Diagnostics, tray, autostart, installer (Phase 7) | Not started. |
 | AI Center (Phase 6) | Not started. |
+| 14-day demo soak | Not started. |
 
 ## Safety Gates Verified
 

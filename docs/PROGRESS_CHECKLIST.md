@@ -1,7 +1,7 @@
 # Nixo Command Center — Project Checklist
 
 **Folder:** `D:\Android\MT5\mana_ai_trader_stage2\Nixo_v5.04_TradingModes_AdvancedAnalytics\Nixo_v5.03_Telegram_DualRoulette_Package`
-**Checkpoint:** `d33f5e9` (Phase 1 + Phase 2 DRY-RUN milestone)
+**Checkpoint:** `209ab27` (Phase 4.1, tag `phase4-dryrun`)
 
 ## Phase 0 — Audit (APPROVED)
 
@@ -62,11 +62,39 @@
 - [x] TEST_REPORT.md updated with Phase 3 results
 - [x] Gate: owner approval for real Telegram connectivity still PENDING
 
-## Phase 4–7 (NOT STARTED)
+## Phase 4 — Trading Core (COMPLETE — committed 55d28ce)
 
-- [ ] Position management, roulette, limits, reconciliation
-- [ ] UI shell + remaining pages
+- [x] `engine/trading/position_manager.py` — expand signal into sub-orders, broker-side SL/TP per sub-order
+- [x] `engine/trading/roulette.py` — volume + order roulette, per-source state, account-wide B2 trigger
+- [x] `engine/trading/limits.py` — max positions, open risk %, daily loss, drawdown, trades/day, exposure
+- [x] `engine/trading/reconciliation.py` — magic-based matching, orphans, EA conflict guard
+- [x] `engine/pipeline/defaults.py` — default SL (ATR) + TP 1:3 when absent
+- [x] Failure-injection + restart/crash DRY-RUN E2E tests (`tests/test_e2e_dryrun.py`)
+- [x] **NO order_send — all trading logic DRY-RUN verified**
+
+## Phase 4.1 — Persistence + Spec (COMPLETE — committed 209ab27, tag `phase4-dryrun`)
+
+- [x] v2 schema: `signal_decisions`, `order_sets`, `sub_orders`, `roulette_states`, `trade_history`
+- [x] `PositionManager.restore_from_db()` + per-operation persistence
+- [x] `RouletteManager.restore_from_db()` + per-operation persistence
+- [x] `docs/ROULETTE_SPEC.md` — EA-sourced roulette rules, worked examples, deviations
+- [x] `reuse_last_tp` documented (count > TP levels reuses last TP, never invents TPs)
+- [x] Break-even / ATR trailing respect broker `stops_level`
+- [x] Test total: **173 passed, 0 failed**
+
+## Phase 5 — UI Shell + Status API (IN PROGRESS)
+
+- [x] `engine/api/status.py` — read-only status builder (no order_send path)
+- [x] `GET /api/v1/status` — authenticated, read-only engine/mode/adapter/services snapshot
+- [x] `GET /ui` — local read-only HTML shell (token in header, localhost only)
+- [x] `tests/test_api_status.py` — 3 tests (public health, auth-required, token status)
+- [ ] Remaining pages (sources, signals history, roulette controls, audit log)
+- [ ] Desktop shell integration
+
+## Phase 6–7 (NOT STARTED)
+
 - [ ] Diagnostics, tray, autostart, installer
+- [ ] AI Center (suggest-only)
 - [ ] 14-day demo soak
 
 ## Security rules (verified)
@@ -78,6 +106,6 @@
 
 ## Test Summary (committed)
 
-- **115 engine tests pass, 0 failed** (Phase 1: 43, Phase 2: 21, Phase 3: 32 + cross-cutting)
+- **173 engine tests pass, 0 failed** (Phase 1: 43, Phase 2: 21, Phase 3: 32, Phase 4: 65, Phase 5: 3, cross-cutting)
 - **19 legacy bridge tests pass, 0 failed**
 - Bridge self-test: **PASS**
