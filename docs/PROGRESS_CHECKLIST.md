@@ -87,8 +87,9 @@
 - [x] `engine/api/status.py` — read-only status builder (no order_send path)
 - [x] `GET /api/v1/status` — authenticated, read-only engine/mode/adapter/services snapshot
 - [x] `GET /ui` — local read-only HTML shell (token in header, localhost only)
-- [x] `tests/test_api_status.py` — 3 tests (public health, auth-required, token status)
-- [ ] Remaining pages (sources, signals history, roulette controls, audit log)
+- [x] `GET /api/v1/sources`, `/signals`, `/signal-decisions`, `/roulette-states`, `/audit-log` — authenticated read-only data endpoints
+- [x] `tests/test_api_status.py`, `tests/test_api_readonly.py` — Phase 5 API coverage
+- [ ] Remaining pages/controls (richer UI, roulette trigger view/reset workflow, audit filters, pagination UX)
 - [ ] Desktop shell integration
 
 ## Phase 6–7 (NOT STARTED)
@@ -106,6 +107,6 @@
 
 ## Test Summary (committed)
 
-- **173 engine tests pass, 0 failed** (Phase 1: 43, Phase 2: 21, Phase 3: 32, Phase 4: 65, Phase 5: 3, cross-cutting)
+- **176 engine tests pass, 0 failed** (Phases 1–5 including API/read-only endpoint coverage)
 - **19 legacy bridge tests pass, 0 failed**
 - Bridge self-test: **PASS**
