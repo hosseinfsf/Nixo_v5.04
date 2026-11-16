@@ -81,6 +81,73 @@ def create_app(
         # Read-only, no side effects, no order_send path exposed
         return build_status(_get_engine())
 
+    def _require_engine_repos():
+        eng = _get_engine()
+        if eng is None or not hasattr(eng, "repos"):
+            raise HTTPException(status_code=503, detail="Engine data store not available")
+        return eng.repos
+
+    @app.get("/api/v1/sources")
+    async def api_sources(session=Depends(get_current_session)):
+        repos = _require_engine_repos()
+        items = repos.list_sources()
+        # Normalize JSON/text fields for UI convenience
+        for item in items:
+            for key in ("allowed_symbols", "config_json"):
+                val = item.get(key)
+                if isinstance(val, str):
+                    try:
+                        item[key] = json.loads(val)
+                    except Exception:
+                        pass
+        return {"items": items, "count": len(items)}
+
+    @app.get("/api/v1/signals")
+    async def api_signals(status: Optional[str] = None, limit: int = 100, session=Depends(get_current_session)):
+        repos = _require_engine_repos()
+        items = repos.list_signals(status=status, limit=max(1, min(int(limit), 500)))
+        for item in items:
+            val = item.get("filled_fields")
+            if isinstance(val, str):
+                try:
+                    item["filled_fields"] = json.loads(val)
+                except Exception:
+                    pass
+        return {"items": items, "count": len(items)}
+
+    @app.get("/api/v1/signal-decisions")
+    async def api_signal_decisions(decision: Optional[str] = None, limit: int = 100, session=Depends(get_current_session)):
+        repos = _require_engine_repos()
+        items = repos.list_signal_decisions(decision=decision, limit=max(1, min(int(limit), 500)))
+        for item in items:
+            for key in ("filled_fields", "signal_json"):
+                val = item.get(key)
+                if isinstance(val, str):
+                    try:
+                        item[key] = json.loads(val)
+                    except Exception:
+                        pass
+        return {"items": items, "count": len(items)}
+
+    @app.get("/api/v1/roulette-states")
+    async def api_roulette_states(session=Depends(get_current_session)):
+        repos = _require_engine_repos()
+        items = repos.list_roulette_states()
+        return {"items": items, "count": len(items)}
+
+    @app.get("/api/v1/audit-log")
+    async def api_audit_log(limit: int = 100, session=Depends(get_current_session)):
+        repos = _require_engine_repos()
+        items = repos.list_audit_log(limit=max(1, min(int(limit), 500)))
+        for item in items:
+            val = item.get("details_json")
+            if isinstance(val, str):
+                try:
+                    item["details_json"] = json.loads(val)
+                except Exception:
+                    pass
+        return {"items": items, "count": len(items)}
+
     @app.get("/ui", response_class=HTMLResponse)
     async def ui_index():
         """Minimal local UI shell (read-only). Opened in a browser on localhost."""
@@ -92,40 +159,52 @@ def create_app(
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Nixo Command Center (local, read-only)</title>
   <style>
-    body { font-family: system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; background: #111; color: #eee; }
-    h1 { font-size: 1.25rem; }
-    .card { border: 1px solid #333; border-radius: 8px; padding: 1rem; margin: 1rem 0; background: #1a1a1a; }
+    body { font-family: system-ui, sans-serif; max-width: 1100px; margin: 1.5rem auto; padding: 0 1rem; background: #111; color: #eee; }
+    h1 { font-size: 1.2rem; margin-bottom: 0.25rem; }
+    .card { border: 1px solid #333; border-radius: 8px; padding: 1rem; margin: 0.75rem 0; background: #1a1a1a; }
     label { display: block; margin-top: 0.5rem; font-size: 0.85rem; color: #aaa; }
     input { width: 100%; padding: 0.5rem; margin-top: 0.25rem; box-sizing: border-box; background: #222; color: #eee; border: 1px solid #444; border-radius: 4px; }
-    button { margin-top: 1rem; padding: 0.5rem 1rem; cursor: pointer; }
-    pre { white-space: pre-wrap; word-break: break-word; background: #0a0a0a; padding: 1rem; border-radius: 6px; overflow-x: auto; }
+    button { margin: 0.25rem 0.25rem 0 0; padding: 0.45rem 0.8rem; cursor: pointer; background:#2a2a2a; color:#eee; border:1px solid #444; border-radius:4px; }
+    button:hover { background:#333; }
+    pre { white-space: pre-wrap; word-break: break-word; background: #0a0a0a; padding: 1rem; border-radius: 6px; overflow-x: auto; max-height: 60vh; }
     .muted { color: #888; font-size: 0.85rem; }
+    .row { display:flex; flex-wrap:wrap; gap:0.25rem; margin-top:0.5rem; }
   </style>
 </head>
 <body>
   <h1>Nixo Command Center — Local UI (read-only)</h1>
-  <p class="muted">DRY-RUN, no order_send. Use your API bearer token. Do not expose this server publicly.</p>
+  <p class="muted">DRY-RUN, no order_send, no trading controls. Use your API bearer token. Bind localhost only; do not expose publicly.</p>
   <div class="card">
     <label for="token">Bearer token</label>
     <input id="token" type="password" placeholder="Paste access token" autocomplete="off" />
-    <label for="api">API base (default: http://127.0.0.1:8000)</label>
+    <label for="api">API base</label>
     <input id="api" type="text" value="http://127.0.0.1:8000" />
-    <button id="btn">Load status</button>
+    <div class="row">
+      <button data-path="/api/v1/status">Status</button>
+      <button data-path="/api/v1/sources">Sources</button>
+      <button data-path="/api/v1/signals?limit=50">Signals</button>
+      <button data-path="/api/v1/signal-decisions?limit=50">Decisions</button>
+      <button data-path="/api/v1/roulette-states">Roulette</button>
+      <button data-path="/api/v1/audit-log?limit=50">Audit log</button>
+      <button data-path="/api/v1/health" data-public="1">Health (public)</button>
+    </div>
   </div>
   <div class="card">
-    <h2 style="font-size:1rem;">Status</h2>
-    <pre id="out">{ "hint": "Click Load status after entering token." }</pre>
+    <h2 style="font-size:1rem; margin:0 0 0.5rem 0;">Response <span id="path" class="muted"></span></h2>
+    <pre id="out">{ "hint": "Select a view. Token required except Health." }</pre>
   </div>
   <script>
-    document.getElementById('btn').addEventListener('click', async () => {
+    async function load(path, isPublic) {
       const token = document.getElementById('token').value.trim();
       const base = document.getElementById('api').value.trim().replace(/\\/$/, '');
       const out = document.getElementById('out');
-      if (!token) { out.textContent = JSON.stringify({ error: "token required" }, null, 2); return; }
+      const pathEl = document.getElementById('path');
+      pathEl.textContent = path;
+      if (!isPublic && !token) { out.textContent = JSON.stringify({ error: "token required" }, null, 2); return; }
       try {
-        const res = await fetch(base + '/api/v1/status', {
-          headers: { 'Authorization': 'Bearer ' + token }
-        });
+        const headers = {};
+        if (!isPublic) headers['Authorization'] = 'Bearer ' + token;
+        const res = await fetch(base + path, { headers });
         const text = await res.text();
         let body;
         try { body = JSON.parse(text); } catch { body = { raw: text }; }
@@ -133,6 +212,9 @@ def create_app(
       } catch (e) {
         out.textContent = JSON.stringify({ error: String(e) }, null, 2);
       }
+    }
+    document.querySelectorAll('button[data-path]').forEach(btn => {
+      btn.addEventListener('click', () => load(btn.dataset.path, btn.dataset.public === '1'));
     });
   </script>
 </body>

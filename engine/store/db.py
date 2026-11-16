@@ -827,6 +827,13 @@ class Repositories:
         )
         self.db.commit()
 
+    def list_audit_log(self, limit: int = 100) -> list[dict[str, Any]]:
+        rows = self.db.execute(
+            "SELECT * FROM audit_log ORDER BY created_at DESC, id DESC LIMIT ?",
+            (max(1, min(int(limit), 500)),),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     def close(self) -> None:
         self.db.close()
 
