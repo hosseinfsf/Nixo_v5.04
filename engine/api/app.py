@@ -166,6 +166,8 @@ def create_app(
                     }
                 except Exception:
                     config = None
+        if config is None and hasattr(eng, "roulette_manager") and getattr(eng, "roulette_manager") is None:
+            config = None
         return {
             "config": config,
             "account_trigger": trigger,

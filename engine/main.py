@@ -31,6 +31,9 @@ from engine.pipeline.validate import validate_geometry, validate_stop_distance
 from engine.security import AuthManager, SecretStore
 from engine.store.db import Database, MigrationRunner, Repositories
 from engine.supervisor.service import Service, Supervisor
+from engine.trading.limits import LimitConfig, LimitManager
+from engine.trading.position_manager import PositionManager
+from engine.trading.roulette import AccountRouletteTrigger, RouletteConfig, RouletteManager
 
 log = logging.getLogger("nixo.engine")
 
@@ -59,6 +62,9 @@ class NixoEngine:
 
         self.adapter: Optional[FakeAdapter] = None
         self.executor: Optional[Executor] = None
+        self.position_manager: Optional[PositionManager] = None
+        self.limit_manager: Optional[LimitManager] = None
+        self.roulette_manager: Optional[RouletteManager] = None
 
         self._started = False
 
@@ -110,6 +116,28 @@ class NixoEngine:
         mode = self.config.get("engine.mode")
         magic = self.config.get("engine.magic")
         self.executor = Executor(self.adapter, mode=mode, magic=magic)
+
+        # Trading managers (DRY-RUN by default, read-only API snapshots available)
+        self.position_manager = PositionManager(
+            self.adapter, magic=magic, dry_run=True, repos=self.repos
+        )
+        self.position_manager.restore_from_db()
+
+        self.limit_manager = LimitManager(
+            LimitConfig(
+                max_positions=int(self.config.get("trading.max_open_positions")),
+                max_open_risk_pct=float(self.config.get("trading.max_open_risk_pct")),
+                max_daily_loss_pct=float(self.config.get("trading.max_daily_loss_pct")),
+            ),
+            self.db,
+        )
+
+        self.roulette_manager = RouletteManager(
+            self.db,
+            RouletteConfig(base_risk_pct=float(self.config.get("trading.base_risk_pct"))),
+            AccountRouletteTrigger(),
+        )
+        self.roulette_manager.restore_from_db()
 
         # Register services
         self.supervisor.register(Service("execution_adapter"))
