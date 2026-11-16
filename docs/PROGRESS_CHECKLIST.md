@@ -90,8 +90,9 @@
 - [x] `GET /api/v1/sources`, `/signals`, `/signal-decisions`, `/orders`, `/order-sets`, `/order-sets/{id}/sub-orders`, `/positions`, `/roulette`, `/roulette-states`, `/limits`, `/audit-log` — authenticated read-only data endpoints
 - [x] `tests/test_api_status.py`, `tests/test_api_readonly.py` — Phase 5 API coverage (6 passed)
 - [x] Pagination (`offset`/`limit`) + audit filters (`action`, `actor_id`) in API/UI with Prev/Next paging controls
-- [ ] Richer UI tables/UX, engine-attached runtime snapshots (roulette/limits managers wired in engine), desktop shell integration
-- [ ] Desktop shell integration
+- [x] `engine/main.py` wires `PositionManager`, `LimitManager`, `RouletteManager` (DRY-RUN) for read-only API snapshots
+- [ ] Richer UI tables/UX and richer desktop shell integration (control_center / desktop)
+- [ ] End-to-end local UI smoke (manual) with running engine+API on localhost
 
 ## Phase 6–7 (NOT STARTED)
 
