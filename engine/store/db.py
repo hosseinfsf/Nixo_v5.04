@@ -756,6 +756,13 @@ class Repositories:
         ).fetchone()
         return dict(row) if row else None
 
+    def list_positions_ref(self, limit: int = 100) -> list[dict[str, Any]]:
+        rows = self.db.execute(
+            "SELECT * FROM positions_ref ORDER BY updated_at DESC LIMIT ?",
+            (max(1, min(int(limit), 500)),),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     # -- system_events --
     def insert_system_event(
         self, level: str, category: str, message: str, details: Optional[dict[str, Any]] = None

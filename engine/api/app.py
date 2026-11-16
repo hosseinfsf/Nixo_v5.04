@@ -135,6 +135,30 @@ def create_app(
         items = repos.list_roulette_states()
         return {"items": items, "count": len(items)}
 
+    @app.get("/api/v1/orders")
+    async def api_orders(signal_id: Optional[str] = None, limit: int = 100, session=Depends(get_current_session)):
+        repos = _require_engine_repos()
+        items = repos.list_orders(signal_id=signal_id, limit=max(1, min(int(limit), 500)))
+        return {"items": items, "count": len(items)}
+
+    @app.get("/api/v1/order-sets")
+    async def api_order_sets(status: Optional[str] = None, limit: int = 100, session=Depends(get_current_session)):
+        repos = _require_engine_repos()
+        items = repos.list_order_sets(status=status, limit=max(1, min(int(limit), 500)))
+        return {"items": items, "count": len(items)}
+
+    @app.get("/api/v1/order-sets/{order_set_id}/sub-orders")
+    async def api_order_set_sub_orders(order_set_id: str, session=Depends(get_current_session)):
+        repos = _require_engine_repos()
+        items = repos.list_sub_orders_by_set(order_set_id)
+        return {"items": items, "count": len(items), "order_set_id": order_set_id}
+
+    @app.get("/api/v1/positions")
+    async def api_positions(limit: int = 100, session=Depends(get_current_session)):
+        repos = _require_engine_repos()
+        items = repos.list_positions_ref(limit=max(1, min(int(limit), 500)))
+        return {"items": items, "count": len(items)}
+
     @app.get("/api/v1/audit-log")
     async def api_audit_log(limit: int = 100, session=Depends(get_current_session)):
         repos = _require_engine_repos()
@@ -179,13 +203,20 @@ def create_app(
     <input id="token" type="password" placeholder="Paste access token" autocomplete="off" />
     <label for="api">API base</label>
     <input id="api" type="text" value="http://127.0.0.1:8000" />
+    <label for="qstatus">Filter status/decision (optional)</label>
+    <input id="qstatus" type="text" placeholder="e.g. received, accept, reject, pending" />
+    <label for="qlimit">Limit</label>
+    <input id="qlimit" type="number" value="50" min="1" max="500" />
     <div class="row">
       <button data-path="/api/v1/status">Status</button>
       <button data-path="/api/v1/sources">Sources</button>
-      <button data-path="/api/v1/signals?limit=50">Signals</button>
-      <button data-path="/api/v1/signal-decisions?limit=50">Decisions</button>
-      <button data-path="/api/v1/roulette-states">Roulette</button>
-      <button data-path="/api/v1/audit-log?limit=50">Audit log</button>
+      <button data-path="/api/v1/signals">Signals</button>
+      <button data-path="/api/v1/signal-decisions">Decisions</button>
+      <button data-path="/api/v1/orders">Orders</button>
+      <button data-path="/api/v1/order-sets">Order sets</button>
+      <button data-path="/api/v1/positions">Positions (ref)</button>
+      <button data-path="/api/v1/roulette-states">Roulette states</button>
+      <button data-path="/api/v1/audit-log">Audit log</button>
       <button data-path="/api/v1/health" data-public="1">Health (public)</button>
     </div>
   </div>
@@ -194,17 +225,30 @@ def create_app(
     <pre id="out">{ "hint": "Select a view. Token required except Health." }</pre>
   </div>
   <script>
+    function withParams(basePath) {
+      const q = document.getElementById('qstatus').value.trim();
+      const limit = document.getElementById('qlimit').value.trim() || '50';
+      const url = new URL(basePath, 'http://x');
+      if (!url.searchParams.has('limit')) url.searchParams.set('limit', limit);
+      if (q) {
+        if (basePath.startsWith('/api/v1/signals')) url.searchParams.set('status', q);
+        else if (basePath.startsWith('/api/v1/signal-decisions')) url.searchParams.set('decision', q);
+        else if (basePath.startsWith('/api/v1/order-sets')) url.searchParams.set('status', q);
+      }
+      return url.pathname + (url.search || '');
+    }
     async function load(path, isPublic) {
       const token = document.getElementById('token').value.trim();
       const base = document.getElementById('api').value.trim().replace(/\\/$/, '');
       const out = document.getElementById('out');
       const pathEl = document.getElementById('path');
-      pathEl.textContent = path;
+      const finalPath = isPublic ? path : withParams(path);
+      pathEl.textContent = finalPath;
       if (!isPublic && !token) { out.textContent = JSON.stringify({ error: "token required" }, null, 2); return; }
       try {
         const headers = {};
         if (!isPublic) headers['Authorization'] = 'Bearer ' + token;
-        const res = await fetch(base + path, { headers });
+        const res = await fetch(base + finalPath, { headers });
         const text = await res.text();
         let body;
         try { body = JSON.parse(text); } catch { body = { raw: text }; }

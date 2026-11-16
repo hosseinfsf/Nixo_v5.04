@@ -68,6 +68,9 @@ def test_readonly_endpoints_require_auth():
             "/api/v1/signals",
             "/api/v1/signal-decisions",
             "/api/v1/roulette-states",
+            "/api/v1/orders",
+            "/api/v1/order-sets",
+            "/api/v1/positions",
             "/api/v1/audit-log",
         ]:
             r = client.get(path)
@@ -95,6 +98,22 @@ def test_readonly_endpoints_return_data():
         eng.repos.upsert_roulette_state({
             "source_id": "src1", "model": "volume", "step": 2, "max_step": 5, "activated": True,
         })
+        eng.repos.upsert_order({
+            "id": "ord1", "signal_id": "sig1", "symbol": "XAUUSD", "type": "BUY",
+            "volume": 0.01, "status": "pending", "dry_run": True, "magic": 20260000,
+        })
+        eng.repos.upsert_order_set({
+            "id": "set1", "signal_id": "sig1", "source_id": "src1", "source_alias": "s1",
+            "symbol": "XAUUSD", "side": "BUY", "total_volume": 0.01, "magic": 20260000, "status": "pending",
+        })
+        eng.repos.upsert_sub_order({
+            "id": "sub1", "order_set_id": "set1", "signal_id": "sig1", "sub_index": 1,
+            "side": "BUY", "type": "MARKET", "volume": 0.01, "magic": 20260000, "status": "pending",
+        })
+        eng.repos.upsert_position({
+            "id": "pos1", "ticket": 12345, "symbol": "XAUUSD", "type": "BUY",
+            "volume": 0.01, "status": "open",
+        })
         eng.repos.insert_audit_log("owner", "test_action", "src1", {"k": "v"})
 
         r = client.get("/api/v1/sources", headers=_auth(session))
@@ -113,11 +132,27 @@ def test_readonly_endpoints_return_data():
         assert r.status_code == 200
         assert r.json()["count"] >= 1
 
+        r = client.get("/api/v1/orders", headers=_auth(session))
+        assert r.status_code == 200
+        assert r.json()["count"] >= 1
+
+        r = client.get("/api/v1/order-sets", headers=_auth(session))
+        assert r.status_code == 200
+        assert r.json()["count"] >= 1
+
+        r = client.get("/api/v1/order-sets/set1/sub-orders", headers=_auth(session))
+        assert r.status_code == 200
+        assert r.json()["count"] >= 1
+
+        r = client.get("/api/v1/positions", headers=_auth(session))
+        assert r.status_code == 200
+        assert r.json()["count"] >= 1
+
         r = client.get("/api/v1/audit-log", headers=_auth(session))
         assert r.status_code == 200
         body = r.json()
         assert body["count"] >= 1
-        assert isinstance(body["items"][0].get("details_json"), (dict, type(None), str)) is not True or True
+        assert isinstance(body["items"][0].get("details_json"), dict)
     finally:
         eng.db.close()
         tmp.cleanup()
@@ -134,4 +169,6 @@ def test_readonly_endpoints_503_without_engine():
     session = auth.create_session("owner", "dev1")
     client = TestClient(app)
     r = client.get("/api/v1/sources", headers=_auth(session))
+    assert r.status_code == 503
+    r = client.get("/api/v1/orders", headers=_auth(session))
     assert r.status_code == 503
