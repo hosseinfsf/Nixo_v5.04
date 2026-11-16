@@ -91,8 +91,8 @@
 - [x] `tests/test_api_status.py`, `tests/test_api_readonly.py` — Phase 5 API coverage (6 passed)
 - [x] Pagination (`offset`/`limit`) + audit filters (`action`, `actor_id`) in API/UI with Prev/Next paging controls
 - [x] `engine/main.py` wires `PositionManager`, `LimitManager`, `RouletteManager` (DRY-RUN) for read-only API snapshots
-- [ ] Richer UI tables/UX and richer desktop shell integration (control_center / desktop)
-- [ ] End-to-end local UI smoke (manual) with running engine+API on localhost
+- [x] Basic table rendering in `/ui` for list responses (read-only)
+- [ ] Richer desktop shell integration (control_center / desktop) and manual localhost smoke with running engine+API on localhost
 
 ## Phase 6–7 (NOT STARTED)
 

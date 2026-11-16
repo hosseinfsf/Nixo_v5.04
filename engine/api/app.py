@@ -286,6 +286,10 @@ def create_app(
     pre { white-space: pre-wrap; word-break: break-word; background: #0a0a0a; padding: 1rem; border-radius: 6px; overflow-x: auto; max-height: 60vh; }
     .muted { color: #888; font-size: 0.85rem; }
     .row { display:flex; flex-wrap:wrap; gap:0.25rem; margin-top:0.5rem; }
+    table { width:100%; border-collapse: collapse; margin-top:0.5rem; font-size:0.85rem; }
+    th, td { border:1px solid #333; padding:0.35rem 0.45rem; text-align:left; vertical-align:top; }
+    th { background:#222; position:sticky; top:0; }
+    .table-wrap { max-height: 40vh; overflow:auto; border:1px solid #333; border-radius:6px; margin-bottom:0.5rem; }
   </style>
 </head>
 <body>
@@ -323,6 +327,7 @@ def create_app(
   </div>
   <div class="card">
     <h2 style="font-size:1rem; margin:0 0 0.5rem 0;">Response <span id="path" class="muted"></span></h2>
+    <div id="tableWrap" class="table-wrap" style="display:none;"></div>
     <pre id="out">{ "hint": "Select a view. Token required except Health." }</pre>
   </div>
   <script>
@@ -348,6 +353,33 @@ def create_app(
       }
       return url.pathname + (url.search || '');
     }
+    function escapeHtml(v) {
+      return String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    }
+    function renderTable(body) {
+      const wrap = document.getElementById('tableWrap');
+      let items = null;
+      if (body && Array.isArray(body.items)) items = body.items;
+      else if (body && body.states && Array.isArray(body.states.items)) items = body.states.items;
+      if (!items || !items.length) { wrap.style.display='none'; wrap.innerHTML=''; return; }
+      const cols = [];
+      items.slice(0, 50).forEach(it => { if (it && typeof it === 'object') Object.keys(it).forEach(k => { if (!cols.includes(k)) cols.push(k); }); });
+      const showCols = cols.slice(0, 12);
+      let html = '<table><thead><tr>' + showCols.map(c=>'<th>'+escapeHtml(c)+'</th>').join('') + '</tr></thead><tbody>';
+      items.slice(0, 50).forEach(it => {
+        html += '<tr>' + showCols.map(c => {
+          let v = it ? it[c] : '';
+          if (v && typeof v === 'object') { try { v = JSON.stringify(v); } catch(e){ v = String(v); } }
+          if (v === null || v === undefined) v = '';
+          let s = String(v);
+          if (s.length > 120) s = s.slice(0,117)+'...';
+          return '<td>'+escapeHtml(s)+'</td>';
+        }).join('') + '</tr>';
+      });
+      html += '</tbody></table>';
+      wrap.innerHTML = html;
+      wrap.style.display = 'block';
+    }
     async function load(path, isPublic) {
       lastPath = path; lastPublic = !!isPublic;
       const token = document.getElementById('token').value.trim();
@@ -366,6 +398,7 @@ def create_app(
         let body;
         try { body = JSON.parse(text); } catch { body = { raw: text }; }
         out.textContent = JSON.stringify({ status: res.status, body }, null, 2);
+        renderTable(body);
         const lim = body && body.limit ? body.limit : (parseInt(document.getElementById('qlimit').value || '50', 10));
         const off = body && typeof body.offset !== 'undefined' ? body.offset : (parseInt(document.getElementById('qoffset').value || '0', 10));
         const cnt = body && typeof body.count !== 'undefined' ? body.count : null;
