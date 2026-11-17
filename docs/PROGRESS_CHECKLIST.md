@@ -92,7 +92,8 @@
 - [x] Pagination (`offset`/`limit`) + audit filters (`action`, `actor_id`) in API/UI with Prev/Next paging controls
 - [x] `engine/main.py` wires `PositionManager`, `LimitManager`, `RouletteManager` (DRY-RUN) for read-only API snapshots
 - [x] Basic table rendering in `/ui` for list responses (read-only)
-- [ ] Richer desktop shell integration (control_center / desktop) and manual localhost smoke with running engine+API on localhost
+- [x] Local launcher + desktop link: `run_engine_api.bat`, `engine.main --serve` (127.0.0.1:8765), Control Center **OPEN ENGINE DASHBOARD** button, README note
+- [ ] Richer desktop shell integration (embedded panel in control_center / desktop) and manual localhost smoke with running engine+API on localhost
 
 ## Phase 6–7 (NOT STARTED)
 

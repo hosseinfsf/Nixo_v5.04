@@ -340,3 +340,45 @@ class NixoEngine:
 def _secrets_token() -> str:
     return secrets.token_hex(8)
 
+
+def run_api(
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    data_dir: str | Path | None = None,
+) -> None:
+    """Run local read-only API/UI server (DRY-RUN). No order_send."""
+    import uvicorn
+
+    async def _serve() -> None:
+        base = Path(data_dir) if data_dir is not None else (Path(__file__).resolve().parent.parent / "data")
+        engine = NixoEngine(base)
+        await engine.start()
+        app = create_api_app(
+            auth_manager=engine.auth_manager,
+            secret_store=engine.secret_store,
+            event_bus=engine.event_bus,
+            supervisor=engine.supervisor,
+            engine=engine,
+        )
+        config = uvicorn.Config(app, host=host, port=port, log_level="info")
+        server = uvicorn.Server(config)
+        try:
+            await server.serve()
+        finally:
+            await engine.stop()
+
+    asyncio.run(_serve())
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Nixo Engine (DRY-RUN)")
+    parser.add_argument("--serve", action="store_true", help="Run local read-only API/UI server")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
+    parser.add_argument("--data-dir", default=None, help="Data directory for engine DB/state")
+    args = parser.parse_args()
+    if args.serve:
+        run_api(host=args.host, port=args.port, data_dir=args.data_dir)
+

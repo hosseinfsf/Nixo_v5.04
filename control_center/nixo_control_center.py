@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import tkinter as tk
+import webbrowser
 from tkinter import messagebox, ttk
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,7 +53,7 @@ COMMON_FILES = resolve_common_files()
 NIXO_FILES = COMMON_FILES / "NixoBridge"
 
 sys.path.insert(0, str(ROOT))
-from bridge.control_protocol import control_enabled, load_control, write_control
+from shared.control_protocol import read_control, write_control, is_master_armed, nixo_bridge_dir
 
 
 def read_json(path: Path) -> dict | None:
@@ -86,8 +87,8 @@ class ControlCenter:
         self._build_ui()
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         try:
-            if load_control(NIXO_FILES / "control.json") is None:
-                write_control(NIXO_FILES / "control.json", False)
+            if read_control(COMMON_FILES) is None:
+                write_control(COMMON_FILES, {"master_armed": False, "sources": []})
         except (OSError, ValueError) as exc:
             messagebox.showerror("Control Protocol unavailable", str(exc), parent=self.root)
         self.refresh()
@@ -142,14 +143,14 @@ class ControlCenter:
         buttons = ttk.Frame(page)
         buttons.pack(fill="x", side="bottom", pady=(24, 0))
         ttk.Button(buttons, text="MANAGE TELEGRAM SOURCES", command=self.open_sources).pack(side="left")
+        ttk.Button(buttons, text="OPEN ENGINE DASHBOARD", command=self.open_engine_dashboard).pack(side="left", padx=8)
         ttk.Button(buttons, text="OPEN COMMON FILES", command=self.open_common_files).pack(side="right")
 
     def _load_control_enabled(self) -> bool:
         try:
-            control = load_control(NIXO_FILES / "control.json")
+            return is_master_armed(COMMON_FILES)
         except (OSError, ValueError):
             return False
-        return control_enabled(control) if control is not None else False
 
     def _ea_status(self) -> dict | None:
         try:
@@ -231,7 +232,7 @@ class ControlCenter:
     def toggle(self) -> None:
         if self._load_control_enabled():
             try:
-                write_control(NIXO_FILES / "control.json", False)
+                write_control(COMMON_FILES, {"master_armed": False, "sources": []})
             except OSError as exc:
                 messagebox.showerror("Could not stop Nixo", str(exc), parent=self.root)
                 return
@@ -262,7 +263,7 @@ class ControlCenter:
             return
         try:
             self._start_bridge()
-            write_control(NIXO_FILES / "control.json", True)
+            write_control(COMMON_FILES, {"master_armed": True, "sources": []})
         except (OSError, subprocess.SubprocessError) as exc:
             messagebox.showerror("Could not start Nixo", str(exc), parent=self.root)
             return
@@ -272,13 +273,17 @@ class ControlCenter:
         NIXO_FILES.mkdir(parents=True, exist_ok=True)
         os.startfile(str(NIXO_FILES))
 
+    def open_engine_dashboard(self) -> None:
+        # Opens local read-only engine UI (requires engine API server running on localhost).
+        webbrowser.open("http://127.0.0.1:8765/ui", new=2)
+
     def open_sources(self) -> None:
         SourceManager(self.root)
 
     def close(self) -> None:
         if self._load_control_enabled():
             try:
-                write_control(NIXO_FILES / "control.json", False)
+                write_control(COMMON_FILES, {"master_armed": False, "sources": []})
             except OSError as exc:
                 messagebox.showerror("Could not stop Nixo", str(exc), parent=self.root)
                 return
