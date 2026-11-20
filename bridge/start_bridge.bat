@@ -8,7 +8,7 @@ if not exist ".env.local" (
   echo.
 )
 if not exist ".venv\Scripts\python.exe" (
-  py -3 -m venv .venv
+  python -m venv .venv
   if errorlevel 1 goto :fail
 )
 ".venv\Scripts\python.exe" -m pip install --upgrade pip

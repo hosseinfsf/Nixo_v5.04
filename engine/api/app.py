@@ -9,9 +9,11 @@ from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconn
 from fastapi.responses import HTMLResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from engine.ai import generate_suggestion, get_ai_status
 from engine.api.status import build_status
 from engine.core.clock import now_unix
 from engine.core.errors import NixoError
+from engine.diagnostics import collect_diagnostics
 from engine.security import AuthManager, SecretStore
 
 log = logging.getLogger("nixo.engine.api")
@@ -74,12 +76,76 @@ def create_app(
                     svc_health = {}
             except Exception:
                 svc_health = {}
-        return {"status": "ok", "time": now_unix(), "services": svc_health}
+        payload = {"status": "ok", "time": now_unix(), "services": svc_health}
+        # Non-sensitive execution summary (no credentials, no tokens)
+        if _engine is not None:
+            try:
+                payload["mode"] = _engine.config.get("engine.mode")
+                payload["effective_mode"] = getattr(_engine, "execution_mode", None)
+                payload["mt5_enabled"] = bool(_engine.config.get("mt5.enabled"))
+                payload["signal_processing"] = bool(
+                    _engine.config.get("engine.signal_processing_enabled")
+                )
+                adapter = getattr(_engine, "adapter", None)
+                payload["order_send_enabled"] = bool(
+                    getattr(adapter, "order_send_enabled", False)
+                )
+                provider = getattr(_engine, "telegram_provider", None)
+                payload["telegram_configured"] = bool(
+                    getattr(provider, "configured", False)
+                )
+                startup = getattr(_engine, "startup", {}) or {}
+                payload["startup_blocked"] = startup.get("blocked")
+            except Exception:
+                pass
+        return payload
 
     @app.get("/api/v1/status")
     async def api_status(session=Depends(get_current_session)):
         # Read-only, no side effects, no order_send path exposed
         return build_status(_get_engine())
+
+    @app.get("/api/v1/diagnostics")
+    async def api_diagnostics(recent_limit: int = 20, session=Depends(get_current_session)):
+        # Read-only, redacted diagnostics snapshot. No order_send, no trading actions.
+        recent_limit = max(1, min(int(recent_limit), 100))
+        eng = _get_engine()
+        db_path = None
+        if eng is not None:
+            try:
+                db_path = getattr(eng, "db_path", None)
+            except Exception:
+                db_path = None
+        return collect_diagnostics(engine=eng, db_path=db_path, recent_limit=recent_limit)
+
+    @app.get("/api/v1/ai/status")
+    async def api_ai_status(session=Depends(get_current_session)):
+        # Read-only AI Center status (suggest-only, disabled by default, no network/trading).
+        return get_ai_status(_get_engine())
+
+    @app.post("/api/v1/ai/suggest")
+    async def api_ai_suggest(payload: Optional[dict] = None, session=Depends(get_current_session)):
+        # Suggest-only scaffold: local deterministic suggestion, no network/LLM/MT5/Telethon, no trading.
+        p = payload or {}
+        task = str(p.get("task") or "general")[:200]
+        context = p.get("context") if isinstance(p.get("context"), dict) else {}
+        # Never accept/execute actions; ignore any action/order fields.
+        return generate_suggestion(task=task, context=context, engine=_get_engine())
+
+    @app.get("/api/v1/ai/calls")
+    async def api_ai_calls(limit: int = 50, offset: int = 0, session=Depends(get_current_session)):
+        repos = _require_engine_repos()
+        limit = max(1, min(int(limit), 200))
+        offset = max(0, int(offset))
+        items = repos.list_ai_calls(limit=limit, offset=offset) if hasattr(repos, "list_ai_calls") else []
+        for item in items:
+            val = item.get("output_json")
+            if isinstance(val, str):
+                try:
+                    item["output_json"] = json.loads(val)
+                except Exception:
+                    pass
+        return {"items": items, "count": len(items), "limit": limit, "offset": offset}
 
     def _require_engine_repos():
         eng = _get_engine()

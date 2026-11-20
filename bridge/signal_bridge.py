@@ -63,6 +63,8 @@ logging.basicConfig(
 log = logging.getLogger("nixo_bridge")
 
 NUMBER = r"([0-9]{1,6}(?:[.,][0-9]{1,8})?)"
+SIGNAL_MAX_AGE_SECONDS = 180
+MAX_PROCESSED_PER_SOURCE = 500
 
 @dataclass
 class ParsedSignal:
@@ -342,6 +344,9 @@ def parse_rss_atom(xml_data: bytes) -> list[dict[str, Any]]:
 
 
 class Bridge:
+    @staticmethod
+    def _trim_processed(ids) -> list:
+        return sorted(set(str(x) for x in ids), key=lambda x: int(x) if str(x).isdigit() else 0)[-MAX_PROCESSED_PER_SOURCE:]
     def __init__(self, cfg_path: Path):
         self.cfg_path = cfg_path
         self.cfg = load_config(cfg_path)
@@ -369,7 +374,7 @@ class Bridge:
                 return json.loads(STATE_FILE.read_text(encoding="utf-8"))
         except Exception as exc:
             log.warning("Could not read bridge state: %s", exc)
-        return {"last_signal": {}, "signals": {}, "feed_seen": {}, "feed_initialized": {}}
+        return {"last_signal": {}, "signals": {}, "feed_seen": {}, "feed_initialized": {}, "processed": {}}
 
     def _save_state(self) -> None:
         tmp = STATE_FILE.with_suffix(".tmp")
@@ -439,21 +444,40 @@ class Bridge:
             self.state.setdefault("last_signal", {})[source_id] = signal_id
         elif action in ("CLOSE", "CANCEL"):
             self.state.setdefault("signals", {}).pop(signal_id, None)
+        # Duplicate protection: record this source message as processed.
+        src_processed = set(str(mid) for mid in self.state.setdefault("processed", {}).get(source_id, []))
+        src_processed.add(str(message_id))
+        self.state["processed"][source_id] = self._trim_processed(src_processed)
         self._save_state()
 
     def handle_message(self, source: dict[str, Any], message_id: int, text: str, unix_time: int, edited: bool = False, media_path: Optional[Path] = None) -> None:
         source_id = clean_source_id(source["id"])
+        # Startup boundary: ignore signals older than the max age (stale-signal protection).
+        age = int(time.time()) - int(unix_time)
+        if age > SIGNAL_MAX_AGE_SECONDS:
+            log.warning("Stale signal (%ds old > %ds), ignoring. source=%s message=%s", age, SIGNAL_MAX_AGE_SECONDS, source_id, message_id)
+            return
+        # Duplicate protection: never process the same source message twice.
+        processed = self.state.setdefault("processed", {})
+        src_processed = set(str(mid) for mid in processed.get(source_id, []))
+        if str(message_id) in src_processed:
+            return
         # Fail-closed control gate: no NEW/EDIT/CLOSE/CANCEL intake unless master is armed
         # and the EA heartbeat is fresh on a Demo account.
         if allow_new_intake is not None:
-            ok, reason = allow_new_intake(ROOT)
+            ok, reason = allow_new_intake(self.common_files)
             if not ok:
                 log.warning("Control gate closed (%s); ignoring signal. source=%s message=%s", reason, source_id, message_id)
                 return
         parsed = parse_signal(text, source)
         if parsed:
             data = parsed.to_dict()
-            action = "EDIT" if edited and f"{source_id}:{message_id}" in self.state.get("signals", {}) else "NEW"
+            signal_key = f"{source_id}:{message_id}"
+            if edited and signal_key not in self.state.get("signals", {}):
+                # Edited message for a signal that is no longer active: do not resurrect it.
+                log.info("Edited message for inactive signal; ignoring. source=%s message=%s", source_id, message_id)
+                return
+            action = "EDIT" if edited else "NEW"
             # If a new message is a fresh setup, never treat it as an edit to a prior message.
             self._queue_signal(source, message_id, action, data, unix_time, "edited" if edited else "new")
             return
@@ -571,6 +595,21 @@ class Bridge:
                         except Exception as exc:
                             log.error("Cannot access @%s (%s): %s", channel, source.get("id"), exc)
                             continue
+
+                        source_id = clean_source_id(source["id"])
+
+                        # Startup boundary: mark recent history as seen so messages sent
+                        # while the bridge was offline are not retroactively processed.
+                        try:
+                            recent = await client.get_messages(entity, limit=50)
+                            src_processed = set(str(mid) for mid in self.state.setdefault("processed", {}).get(source_id, []))
+                            for msg in recent:
+                                src_processed.add(str(msg.id))
+                            self.state["processed"][source_id] = self._trim_processed(src_processed)
+                            self._save_state()
+                            log.info("Startup boundary: %d recent messages marked as seen for %s", len(recent), source.get("id", source["id"]))
+                        except Exception as exc:
+                            log.warning("Startup boundary baseline failed for %s: %s", source.get("id", source["id"]), exc)
 
                         async def on_new(event, src=source):
                             msg = event.message

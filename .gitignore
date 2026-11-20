@@ -18,3 +18,17 @@ control_center/.venv/
 x_api.env
 .env
 NixoBridge/
+
+# Local runtime data and databases
+data/
+*.db
+*.db-shm
+*.db-wal
+*.bak
+
+# Local secrets
+*.env.local
+
+# Python environments
+.venv/
+**/.venv/

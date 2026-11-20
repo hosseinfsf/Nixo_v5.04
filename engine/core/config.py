@@ -88,6 +88,35 @@ class DictConfigLayer(ConfigLayer):
         return dict(self._data)
 
 
+class JsonFileConfigLayer(ConfigLayer):
+    """Persisted local JSON layer (e.g. data/engine.local.json).
+
+    Values are loaded once at construction and written atomically on change.
+    Secrets must never be written to this layer; use SecretStore instead.
+    """
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self._data: dict[str, Any] = load_json_file(self.path)
+
+    def get(self, key: str) -> Optional[Any]:
+        return self._data.get(key)
+
+    def set(self, key: str, value: Any) -> None:
+        self._data[key] = value
+        save_json_file(self.path, self._data)
+
+    def delete(self, key: str) -> None:
+        self._data.pop(key, None)
+        save_json_file(self.path, self._data)
+
+    def all(self) -> dict[str, Any]:
+        return dict(self._data)
+
+    def reload(self) -> None:
+        self._data = load_json_file(self.path)
+
+
 class ConfigManager:
     """Layers: defaults -> user config (DB) -> runtime state.
 

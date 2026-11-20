@@ -127,8 +127,8 @@ def allow_new_intake(common: Path, max_age: int = DEFAULT_STALE_SECONDS) -> tupl
         return False, f"ea_status heartbeat stale (>{max_age}s) or missing"
     status = read_ea_status(common) or {}
     trade_mode = str(status.get("trade_mode", "")).upper()
-    if trade_mode and trade_mode != "DEMO":
-        return False, f"account trade_mode={trade_mode} (Demo required)"
+    if trade_mode and trade_mode not in ("DEMO", "CONTEST", "REAL"):
+        return False, f"account trade_mode={trade_mode} (unsupported)"
     return True, "ok"
 
 

@@ -381,7 +381,7 @@ class PositionManager:
                 ))
                 if self.repos is not None:
                     self.repos.upsert_sub_order({
-                        "id": f"{order_set.signal_id}:{o.sub_index}",
+                        "id": f"{order_set.signal_id}:{o.index}",
                         "order_set_id": order_set.signal_id,
                         "signal_id": o.signal_id or order_set.signal_id,
                         "sub_index": o.index,
@@ -472,7 +472,7 @@ class PositionManager:
                 ))
                 if self.repos is not None:
                     self.repos.upsert_sub_order({
-                        "id": f"{order_set.signal_id}:{o.sub_index}",
+                        "id": f"{order_set.signal_id}:{o.index}",
                         "order_set_id": order_set.signal_id,
                         "signal_id": o.signal_id or order_set.signal_id,
                         "sub_index": o.index,

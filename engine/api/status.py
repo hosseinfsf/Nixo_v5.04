@@ -1,10 +1,19 @@
-"""Read-only status builder for the local UI/API shell (no order_send, no live trading).
-DRY-RUN only. Used by /api/v1/status."""
+"""Read-only status builder for the local UI/API shell.
+
+No trading actions are exposed here. The payload reports the effective execution
+mode, enabled components and whether order_send is actually possible. REAL is
+always reported as disabled unless explicitly authorized at startup.
+"""
 from __future__ import annotations
 
-from dataclasses import asdict
-from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict
+
+
+def _safe(value: Any, fallback: Any) -> Any:
+    try:
+        return value() if callable(value) else value
+    except Exception:
+        return fallback
 
 
 def build_status(engine: Any | None) -> Dict[str, Any]:
@@ -16,24 +25,31 @@ def build_status(engine: Any | None) -> Dict[str, Any]:
         return {
             "engine": "unknown",
             "mode": "unknown",
+            "effective_mode": "unknown",
             "dry_run": True,
             "order_send": False,
+            "real_enabled": False,
             "adapter": "unknown",
+            "components": {},
+            "startup": {},
             "services": {},
             "db_path": None,
             "notes": ["Engine not attached to API app."],
         }
 
+    config = getattr(engine, "config", None)
     mode = None
     try:
-        mode = engine.config.get("engine.mode")
+        mode = config.get("engine.mode") if config is not None else None
     except Exception:
         mode = None
+    effective = getattr(engine, "execution_mode", None) or mode or "unknown"
 
     adapter_state = "stopped"
     try:
-        if getattr(engine, "adapter", None) is not None:
-            adapter_state = getattr(engine.adapter, "state", "stopped")
+        adapter = getattr(engine, "adapter", None)
+        if adapter is not None:
+            adapter_state = getattr(adapter, "state", "stopped")
             if hasattr(adapter_state, "value"):
                 adapter_state = adapter_state.value
     except Exception:
@@ -41,10 +57,8 @@ def build_status(engine: Any | None) -> Dict[str, Any]:
 
     services: Dict[str, str] = {}
     try:
-        # supervisor.health is async in some forms? check: returns dict in our impl
         health = engine.supervisor.health()
         if hasattr(health, "__await__"):
-            # cannot await here synchronously; best effort empty
             services = {}
         else:
             services = health
@@ -57,16 +71,64 @@ def build_status(engine: Any | None) -> Dict[str, Any]:
     except Exception:
         db_path = None
 
+    adapter = getattr(engine, "adapter", None)
+    order_send_possible = bool(getattr(adapter, "order_send_enabled", False))
+    order_send = order_send_possible and effective in ("demo", "real")
+    real_enabled = bool(
+        effective == "real"
+        and order_send_possible
+        and getattr(engine, "startup", {}).get("order_send_enabled", False)
+    )
+
+    startup = getattr(engine, "startup", {}) or {}
+    signal_processing = False
+    telegram_enabled = False
+    mt5_enabled = False
+    try:
+        signal_processing = bool(config.get("engine.signal_processing_enabled"))
+        telegram_enabled = bool(config.get("telegram.enabled"))
+        mt5_enabled = bool(config.get("mt5.enabled"))
+    except Exception:
+        pass
+
+    provider = getattr(engine, "telegram_provider", None)
+    telegram_state = "disabled"
+    if telegram_enabled and provider is not None:
+        telegram_state = _safe(getattr(getattr(provider, "state", None), "value", "configured"), "configured")
+        if provider is not None and not _safe(getattr(provider, "configured", False), False):
+            telegram_state = "not_configured"
+
+    components = {
+        "mt5": mt5_enabled,
+        "telegram": telegram_state,
+        "signal_processing": signal_processing,
+        "execution": (
+            "order_send" if order_send else ("check_only" if effective in ("demo", "real") else "dry_run")
+        ),
+    }
+
     return {
         "engine": "running" if getattr(engine, "_started", False) else "stopped",
         "mode": mode or "unknown",
-        "dry_run": (mode or "").lower() == "dry_run",
-        "order_send": False,
+        "effective_mode": effective,
+        "dry_run": effective == "dry_run",
+        "order_send": order_send,
+        "real_enabled": real_enabled,
         "adapter": adapter_state,
+        "components": components,
+        "startup": {
+            "blocked": startup.get("blocked"),
+            "confirmed": bool(startup.get("confirmed", False)),
+            "effective_mode": startup.get("effective_mode"),
+            "order_send_enabled": bool(startup.get("order_send_enabled", False)),
+            "mt5_error": startup.get("mt5_error"),
+            "sources": startup.get("sources"),
+        },
         "services": services,
         "db_path": db_path,
         "notes": [
-            "Read-only status. No order_send enabled.",
-            "DRY-RUN by default; real/demo trading require explicit approval gates.",
+            "Read-only status. No trading actions exposed.",
+            "Shipped default is DRY-RUN; DEMO requires a confirmed local profile.",
+            "REAL execution requires separate explicit authorization.",
         ],
     }

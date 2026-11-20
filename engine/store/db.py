@@ -1097,5 +1097,59 @@ class Repositories:
         self.db.execute("DELETE FROM roulette_states WHERE source_id = ?", (source_id,))
         self.db.commit()
 
+    # -- ai_calls (Phase 6 suggest-only logging; no secrets, no trading) --
+    def insert_ai_call(
+        self,
+        task: str,
+        provider: str,
+        model: str,
+        prompt_hash: Optional[str] = None,
+        input_hash: Optional[str] = None,
+        output_json: Optional[str] = None,
+        latency_ms: Optional[int] = None,
+        success: bool = True,
+        error: Optional[str] = None,
+        budget_cost: Optional[float] = None,
+    ) -> str:
+        import secrets as _secrets
+        cid = f"ai:{_secrets.token_hex(12)}"
+        self.db.execute(
+            """
+            INSERT INTO ai_calls (id, task, provider, model, prompt_hash, input_hash,
+                output_json, latency_ms, success, error, budget_cost, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                cid, task, provider, model, prompt_hash, input_hash,
+                output_json, latency_ms, 1 if success else 0, error, budget_cost, now_unix(),
+            ),
+        )
+        self.db.commit()
+        return cid
+
+    def list_ai_calls(self, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit), 500))
+        offset = max(0, int(offset))
+        rows = self.db.execute(
+            "SELECT * FROM ai_calls ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+            (limit, offset),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    # -- system_events / service_status (read-only helpers for diagnostics) --    def list_system_events(self, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit), 500))
+        offset = max(0, int(offset))
+        rows = self.db.execute(
+            "SELECT * FROM system_events ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+            (limit, offset),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def list_service_status(self) -> list[dict[str, Any]]:
+        rows = self.db.execute(
+            "SELECT * FROM service_status ORDER BY name"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
 
 from typing import Optional

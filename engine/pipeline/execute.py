@@ -49,10 +49,17 @@ class Executor:
     DRY-RUN: full pipeline, order_check only, no order_send (section 5.7).
     """
 
-    def __init__(self, adapter: ExecutionAdapter, mode: str = ExecutionMode.DRY_RUN, magic: int = 20260000):
+    def __init__(
+        self,
+        adapter: ExecutionAdapter,
+        mode: str = ExecutionMode.DRY_RUN,
+        magic: int = 20260000,
+        order_send_enabled: bool = False,
+    ):
         self.adapter = adapter
         self.mode = mode
         self.magic = magic
+        self.order_send_enabled = bool(order_send_enabled)
         self._order_index = 0
 
     async def execute_signal(
@@ -94,7 +101,8 @@ class Executor:
                 results.append(result)
             return results
 
-        # DEMO/REAL: actual order_send (only after Phase 2 gate approval)
+        # DEMO/REAL: actual order_send only when explicitly enabled (safe default:
+        # check-only). The ExecutionGuard is the authorization authority upstream.
         for i in range(count):
             req = self._build_request(signal, source_id, source_alias, symbol_info, lots, i, tp_split)
             try:
@@ -103,6 +111,14 @@ class Executor:
                     results.append(OrderResult(
                         success=False, retcode=10018, retcode_ex=0,
                         error_message=getattr(check, "message", "rejected"), dry_run=False,
+                    ))
+                    continue
+                if not self.order_send_enabled:
+                    results.append(OrderResult(
+                        success=True, retcode=10009, retcode_ex=0,
+                        ticket=None, price=req.price or 0.0, comment=req.comment,
+                        error_message="order_send disabled by configuration",
+                        dry_run=True,
                     ))
                     continue
                 result = await self.adapter.order_send(req)

@@ -1,6 +1,6 @@
-# Nixo Control Center — Telegram to MT5 Signal Bridge
+﻿# Nixo Control Center â€” Telegram to MT5 Signal Bridge
 
-Professional auto-trading signal pipeline: Telegram channels → Python bridge → MT5 Common Files inbox → Nixo EA. **Demo account only. No real-money trading.**
+Professional auto-trading signal pipeline: Telegram channels â†’ Python bridge â†’ MT5 Common Files inbox â†’ Nixo EA. **Demo account only. No real-money trading.**
 
 ---
 
@@ -38,38 +38,38 @@ Nixo Control Center is a local, demo-only signal-intake system that reads Telegr
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│  Nixo Control Center (Tkinter)                              │
-│  - Master ON/OFF toggle                                     │
-│  - Telegram source manager (add/edit/enable/disable)        │
-│  - Status cards: MT5, Telegram Bridge, Nixo EA              │
-│  - Writes control.json (bridge/.venv python)                │
-└──────────────┬──────────────────────────────────────────────┘
-               │ writes control.json
-               ▼
-┌─────────────────────────────────────────────────────────────┐
-│  MT5 Common\Files\NixoBridge\                               │
-│  - control.json      (master_armed, sources, updated_unix) │
-│  - ea_status.json    (EA heartbeat, trade_mode, demo flag)  │
-│  - inbox/*.sig       (atomic signal events)                 │
-│  - review/           (screenshot manual review)             │
-│  - bridge_events.csv (append-only event log)                │
-└──────────────┬──────────────────────────────────────────────┘
-               │ reads
-               ▼
-┌─────────────────────────────────────────────────────────────┐
-│  Nixo Signal Bridge (Telethon + RSS/Atom)                   │
-│  - Reads enabled Telegram channels & RSS feeds              │
-│  - Parses BUY/SELL signals with SL/TP/Entry                 │
-│  - Validates directional geometry                           │
-│  - Writes .sig events to inbox/                             │
-│  - Never places trades                                      │
-└──────────────┬──────────────────────────────────────────────┘
-               │ reads Telegram / RSS
-               ▼
-┌─────────────────────────────────────────────────────────────┐
-│  Telegram / RSS sources                                     │
-└─────────────────────────────────────────────────────────────┘
+â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
+â”‚  Nixo Control Center (Tkinter)                              â”‚
+â”‚  - Master ON/OFF toggle                                     â”‚
+â”‚  - Telegram source manager (add/edit/enable/disable)        â”‚
+â”‚  - Status cards: MT5, Telegram Bridge, Nixo EA              â”‚
+â”‚  - Writes control.json (bridge/.venv python)                â”‚
+â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
+               â”‚ writes control.json
+               â–¼
+â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
+â”‚  MT5 Common\Files\NixoBridge\                               â”‚
+â”‚  - control.json      (master_armed, sources, updated_unix) â”‚
+â”‚  - ea_status.json    (EA heartbeat, trade_mode, demo flag)  â”‚
+â”‚  - inbox/*.sig       (atomic signal events)                 â”‚
+â”‚  - review/           (screenshot manual review)             â”‚
+â”‚  - bridge_events.csv (append-only event log)                â”‚
+â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
+               â”‚ reads
+               â–¼
+â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
+â”‚  Nixo Signal Bridge (Telethon + RSS/Atom)                   â”‚
+â”‚  - Reads enabled Telegram channels & RSS feeds              â”‚
+â”‚  - Parses BUY/SELL signals with SL/TP/Entry                 â”‚
+â”‚  - Validates directional geometry                           â”‚
+â”‚  - Writes .sig events to inbox/                             â”‚
+â”‚  - Never places trades                                      â”‚
+â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
+               â”‚ reads Telegram / RSS
+               â–¼
+â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
+â”‚  Telegram / RSS sources                                     â”‚
+â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
 ```
 
 ### Components
@@ -103,7 +103,7 @@ The system enforces multiple hard gates before any new signal is accepted:
 * Windows 10/11
 * Python 3.10+ (tested with Python 3.14.0)
 * MetaTrader 5 with the Nixo EA attached to a **Demo** account
-* Telegram API ID & Hash (for Telegram sources) — obtain from https://my.telegram.org
+* Telegram API ID & Hash (for Telegram sources) â€” obtain from https://my.telegram.org
 * Telethon (`bridge/requirements.txt`)
 
 ---
@@ -126,7 +126,7 @@ This:
 * Creates `bridge\.venv` if missing
 * Upgrades pip
 * Installs `Telethon>=1.45,<2.0`
-* Copies `bridge\.env.local.example` → `bridge\.env.local` (if missing)
+* Copies `bridge\.env.local.example` â†’ `bridge\.env.local` (if missing)
 
 ### 3. Configure Telegram credentials
 
@@ -154,7 +154,17 @@ This verifies the venv exists (runs setup if missing), then starts `control_cent
 .\run_engine_api.bat
 ```
 
-Starts the local engine API + read-only dashboard on `http://127.0.0.1:8765` (localhost only, `order_send` disabled, DRY-RUN). Use **OPEN ENGINE DASHBOARD** in the Control Center to open `/ui`. Authenticate in the UI with your API bearer token. Do not expose this server publicly.
+Starts the local engine API + read-only dashboard on `http://127.0.0.1:8765` (localhost only, `order_send` disabled, DRY-RUN). Authenticate in the UI with your API bearer token. Do not expose this server publicly.
+
+**From Control Center (native Engine panel, no WebView):**
+- **START ENGINE / STOP ENGINE / RESTART ENGINE** manage a local managed subprocess (`.venv\Scripts\python.exe -m engine.main --serve`, 127.0.0.1:8765).
+- Shows **Engine** state (Running/Stopped/Error), **API Health**, **DRY-RUN** status, **API Port**, and **Last Error**.
+- Prevents duplicate starts (health/port checks) and refuses to stop/restart an engine/API not started by this Control Center instance.
+- **OPEN ENGINE DASHBOARD** opens `/ui` only when API is healthy; otherwise shows a clear error.
+- **EXPORT DIAGNOSTICS** saves a redacted, read-only diagnostics JSON locally (no secrets, no `order_send`, no trading actions).
+- **TOGGLE AUTOSTART** enables/disables user-level autostart (HKCU Run, reversible, no admin).
+- **AI CENTER (Suggest-only)** panel (read-only, local): shows enabled/disabled + `suggest_only` status, safety notice (no real LLM/network calls, no MT5/Telethon, no trading/orders), and lets you enter an in-memory API token to **REFRESH AI STATUS/HISTORY** and **GENERATE LOCAL SUGGESTION** via existing local API endpoints only (`/api/v1/ai/status`, `/api/v1/ai/suggest`, `/api/v1/ai/calls`). AI remains disabled by default and executes no trading actions.
+- Control Center does **not** stop the engine on close by default. Bridge/EA controls remain unchanged.
 
 ---
 
@@ -202,7 +212,7 @@ Defines enabled signal sources. Example:
 | `assume_single_symbol` | If true and one allowed symbol, omit ticker from messages |
 | `channel` | Telegram username (without `@`) or numeric channel ID |
 
-Manage sources via the Control Center → **MANAGE TELEGRAM SOURCES** (add, edit, enable/disable, remove).
+Manage sources via the Control Center â†’ **MANAGE TELEGRAM SOURCES** (add, edit, enable/disable, remove).
 
 ---
 
@@ -246,7 +256,7 @@ The bridge (`bridge/signal_bridge.py`) uses Telethon to listen to configured Tel
 * Parses `NEW` signals and `EDIT`/`CLOSE`/`CANCEL`/`BE` follow-ups
 * Rejects ambiguous messages (mixed BUY+SELL, missing SL/TP, impossible geometry)
 * Writes atomic `.sig` event files to `Common\Files\NixoBridge\inbox\`
-* Skips screenshots (saved to `review/` for manual review — no auto-trade from images)
+* Skips screenshots (saved to `review/` for manual review â€” no auto-trade from images)
 * Baselines RSS feeds on first start (no backfill of old entries)
 
 ### Supported signal formats

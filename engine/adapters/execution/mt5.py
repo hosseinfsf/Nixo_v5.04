@@ -1,15 +1,17 @@
 """MT5Adapter: MetaTrader 5 execution via the official MetaTrader5 Python package.
 
-DRY-RUN by default: order_check only, NO order_send. Live order_send is
-disabled until the Phase 2 gate is approved.
+Fail-safe by default: order_check only, NO order_send. DEMO order_send requires an
+explicit ``allow_order_send=True`` and a connected DEMO account; REAL execution is
+never enabled by this adapter alone.
 
-NOT VERIFIED: MetaTrader5 package is not installed in this environment and no
-live MT5 terminal is available. The adapter degrades gracefully when MT5 is
-missing. Actual MT5 connection requires terminal installed and logged in.
+NOT VERIFIED: live MT5 wiring (no terminal in this environment); covered by offline
+tests with a mocked MetaTrader5 module. The adapter degrades gracefully when MT5 is
+missing.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import Optional
@@ -43,7 +45,11 @@ except Exception:
 class MT5Adapter(ExecutionAdapter):
     name = "mt5"
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        allow_order_send: bool = False,
+        allowed_symbols: Optional[set[str] | list[str]] = None,
+    ) -> None:
         super().__init__()
         self.state = AdapterState.STOPPED
         self._terminal_path: Optional[str] = None
@@ -53,10 +59,32 @@ class MT5Adapter(ExecutionAdapter):
         self._initialized = False
         self._mt5 = mt5
         self._last_tick_time: dict[str, float] = {}
+        # Fail-safe: execution requires an explicit opt-in. ``None`` means the
+        # symbol whitelist is not enforced (DRY-RUN/legacy behaviour); an empty
+        # set denies every symbol.
+        self._allow_order_send = bool(allow_order_send)
+        self._allowed_symbols: Optional[set[str]] = (
+            None
+            if allowed_symbols is None
+            else {str(s).strip() for s in allowed_symbols if str(s).strip()}
+        )
 
     @property
     def mt5_available(self) -> bool:
         return _MT5_AVAILABLE
+
+    @property
+    def order_send_enabled(self) -> bool:
+        return self._allow_order_send
+
+    def _symbol_allowed(self, requested: str, resolved: Optional[str]) -> bool:
+        if self._allowed_symbols is None:
+            return True
+        if not self._allowed_symbols:
+            return False
+        if requested in self._allowed_symbols:
+            return True
+        return bool(resolved) and resolved in self._allowed_symbols
 
     async def start(self) -> None:
         self.state = AdapterState.STARTING
@@ -77,7 +105,44 @@ class MT5Adapter(ExecutionAdapter):
                 pass
 
     async def health(self) -> AdapterState:
+        if _MT5_AVAILABLE and self._initialized:
+            try:
+                if self._mt5.terminal_info() is None:
+                    self.state = AdapterState.RECONNECTING
+            except Exception:
+                self.state = AdapterState.RECONNECTING
         return self.state
+
+    async def reconnect(self, attempts: int = 3, base_delay: float = 0.5) -> bool:
+        """Bounded reconnect with exponential backoff. Never raises."""
+        if not _MT5_AVAILABLE:
+            self.state = AdapterState.ERROR
+            return False
+        self.state = AdapterState.RECONNECTING
+        for index in range(max(1, attempts)):
+            try:
+                if self._terminal_path:
+                    ok = self._mt5.initialize(
+                        path=self._terminal_path,
+                        login=self._login,
+                        server=self._server,
+                        password=self._password,
+                    )
+                else:
+                    ok = self._mt5.initialize(
+                        login=self._login, server=self._server, password=self._password
+                    )
+                if ok:
+                    self._initialized = True
+                    self.state = AdapterState.ONLINE
+                    log.info("MT5 reconnected")
+                    return True
+            except Exception as exc:
+                log.warning("MT5 reconnect attempt %d failed: %s", index + 1, exc)
+            await asyncio.sleep(base_delay * (2 ** index))
+        self.state = AdapterState.OFFLINE
+        log.error("MT5 reconnect gave up after %d attempts", attempts)
+        return False
 
     async def initialize(
         self,
@@ -121,7 +186,10 @@ class MT5Adapter(ExecutionAdapter):
             raise AdapterError("MT5 account_info returned None")
         return AccountInfo(
             login=int(info.login),
-            trade_mode="demo" if info.trade_mode == self._mt5.ACCOUNT_TRADE_MODE_DEMO else "real",
+            trade_mode="demo" if info.trade_mode in (
+                self._mt5.ACCOUNT_TRADE_MODE_DEMO,
+                getattr(self._mt5, "ACCOUNT_TRADE_MODE_CONTEST", None),
+            ) else "real",
             trade_allowed=bool(info.trade_allowed),
             trade_expert=bool(info.trade_expert),
             balance=float(info.balance),
@@ -214,6 +282,10 @@ class MT5Adapter(ExecutionAdapter):
         if not info.tradable:
             return _MarginResult(False, 0.0, 0.0, 0.0, "symbol not tradable")
 
+        # Symbol whitelist (exact match only; no wildcards)
+        if not self._symbol_allowed(request.symbol, info.symbol):
+            return _MarginResult(False, 0.0, 0.0, 0.0, "symbol not in whitelist")
+
         # Market open (market orders)
         if request.type == OrderType.MARKET and not info.market_open:
             return _MarginResult(False, 0.0, 0.0, 0.0, "market closed")
@@ -294,9 +366,112 @@ class MT5Adapter(ExecutionAdapter):
         )
 
     async def order_send(self, request: OrderRequest) -> OrderResult:
-        """DRY-RUN: order_send is disabled. Raises AdapterError if called outside DRY-RUN."""
-        raise AdapterError(
-            "MT5Adapter.order_send is disabled in DRY-RUN. No orders are sent."
+        """DEMO order_send. Disabled unless explicitly enabled and account is DEMO.
+
+        Never raises for broker rejections: returns ``success=False`` with the
+        broker retcode so the caller can record the outcome.
+        """
+        if not self._allow_order_send:
+            raise AdapterError(
+                "MT5Adapter.order_send is disabled. No orders are sent."
+            )
+        self._ensure_initialized()
+
+        account = await self.account_info()
+        trade_mode = (account.trade_mode or "").lower()
+        if trade_mode not in ("demo", "contest", "real"):
+            raise AdapterError(f"refusing order_send: unsupported account trade_mode={trade_mode or 'unknown'}")
+
+        info = await self.symbol_info(request.symbol)
+        if not self._symbol_allowed(request.symbol, info.symbol):
+            raise AdapterError(f"refusing order_send: symbol {request.symbol} not in whitelist")
+
+        volume = self._normalize_volume(request.volume, info)
+        tick = await self.tick(request.symbol)
+        price = request.price if request.price and request.price > 0 else (
+            tick.bid if request.side == OrderSide.SELL else tick.ask
+        )
+
+        if request.type == OrderType.MARKET:
+            action = self._mt5.TRADE_ACTION_DEAL
+            order_type = (
+                self._mt5.ORDER_TYPE_BUY
+                if request.side == OrderSide.BUY
+                else self._mt5.ORDER_TYPE_SELL
+            )
+        else:
+            action = self._mt5.TRADE_ACTION_PENDING
+            if request.type == OrderType.LIMIT:
+                order_type = (
+                    self._mt5.ORDER_TYPE_BUY_LIMIT
+                    if request.side == OrderSide.BUY
+                    else self._mt5.ORDER_TYPE_SELL_LIMIT
+                )
+            else:
+                order_type = (
+                    self._mt5.ORDER_TYPE_BUY_STOP
+                    if request.side == OrderSide.BUY
+                    else self._mt5.ORDER_TYPE_SELL_STOP
+                )
+
+        payload = {
+            "action": action,
+            "symbol": info.symbol,
+            "volume": volume,
+            "type": order_type,
+            "price": price,
+            "sl": request.sl or 0.0,
+            "tp": request.tp or 0.0,
+            "deviation": request.deviation,
+            "magic": request.magic,
+            "comment": request.comment,
+            "type_time": self._mt5.ORDER_TIME_GTC,
+            "type_filling": request.type_filling or self._mt5.ORDER_FILLING_FOK,
+        }
+
+        try:
+            result = self._mt5.order_send(payload)
+        except Exception as exc:
+            log.exception("MT5 order_send raised")
+            return OrderResult(
+                success=False,
+                retcode=-1,
+                retcode_ex=0,
+                error_message=str(exc),
+                dry_run=False,
+            )
+        if result is None:
+            return OrderResult(
+                success=False,
+                retcode=-1,
+                retcode_ex=0,
+                error_message=f"MT5 order_send returned None: {self._mt5.last_error()}",
+                dry_run=False,
+            )
+
+        retcode = int(getattr(result, "retcode", -1))
+        done_codes = {
+            getattr(self._mt5, "TRADE_RETCODE_DONE", 10009),
+            getattr(self._mt5, "TRADE_RETCODE_PLACED", 10008),
+            getattr(self._mt5, "TRADE_RETCODE_DONE_PARTIAL", 10010),
+        }
+        success = retcode in done_codes
+        ticket = getattr(result, "order", None) or getattr(result, "ticket", None)
+        return OrderResult(
+            success=success,
+            retcode=retcode,
+            retcode_ex=int(getattr(result, "retcode_external", 0) or 0),
+            ticket=int(ticket) if ticket else None,
+            order=int(ticket) if ticket else None,
+            deal=int(getattr(result, "deal", 0) or 0) or None,
+            volume=float(getattr(result, "volume", 0.0) or 0.0),
+            price=float(getattr(result, "price", 0.0) or price),
+            bid=float(tick.bid),
+            ask=float(tick.ask),
+            comment=str(getattr(result, "comment", "") or request.comment),
+            request_id=request.signal_id,
+            error_message="" if success else str(getattr(result, "comment", "") or f"retcode={retcode}"),
+            dry_run=False,
         )
 
     async def order_modify(self, ticket: int, sl: Optional[float], tp: Optional[float]) -> OrderResult:

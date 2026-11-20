@@ -4,7 +4,7 @@ set "ROOT=%~dp0"
 cd /d "%ROOT%bridge"
 if not exist ".venv\Scripts\python.exe" (
   echo [1/3] Creating bridge Python environment...
-  py -3 -m venv .venv
+  python -m venv .venv
   if errorlevel 1 goto :fail
 )
 echo [2/3] Updating pip...
