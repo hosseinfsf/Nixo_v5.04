@@ -621,8 +621,7 @@ def test_limits_blocks_max_open_risk():
         account = _account(equity=10000.0)
         positions = []
         info = _symbol_info()
-        # volume 1.0, stop distance 10, tick_value 1 => risk = 10 cash = 0.1% of equity -> ok
-        # volume 100 => risk = 1000 cash = 10% > 1% -> blocked
+        # risk/lot = (10 / 0.01) * 1 = 1000 cash; volume 100 => 100000 = 1000% > 1% -> blocked
         res = lm.evaluate_new_position(account, positions, [], "XAUUSD", OrderSide.BUY, 100.0, 4050.0, 4040.0, info, tick_value_per_lot=1.0)
         assert res.allowed is False
         assert res.reason == "max_open_risk"

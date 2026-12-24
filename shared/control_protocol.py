@@ -113,7 +113,8 @@ def ea_status_fresh(common: Path, max_age: int = DEFAULT_STALE_SECONDS) -> bool:
         age = time.time() - float(data["unix"])
     except (TypeError, ValueError, KeyError):
         return False
-    return age <= max_age
+    # A heartbeat far in the future is malformed, not fresh.
+    return -60 <= age <= max_age
 
 
 def allow_new_intake(common: Path, max_age: int = DEFAULT_STALE_SECONDS) -> tuple[bool, str]:
@@ -126,9 +127,14 @@ def allow_new_intake(common: Path, max_age: int = DEFAULT_STALE_SECONDS) -> tupl
     if not ea_status_fresh(common, max_age=max_age):
         return False, f"ea_status heartbeat stale (>{max_age}s) or missing"
     status = read_ea_status(common) or {}
-    trade_mode = str(status.get("trade_mode", "")).upper()
-    if trade_mode and trade_mode not in ("DEMO", "CONTEST", "REAL"):
-        return False, f"account trade_mode={trade_mode} (unsupported)"
+    # Fail-closed: only an explicitly DEMO/CONTEST account passes. Missing,
+    # empty, REAL or unknown trade_mode never opens the gate.
+    trade_mode = str(status.get("trade_mode") or "").strip().upper()
+    if trade_mode not in ("DEMO", "CONTEST"):
+        return False, (
+            f"account trade_mode={trade_mode or 'missing'} "
+            "(demo/contest only; real/unknown blocked)"
+        )
     return True, "ok"
 
 
