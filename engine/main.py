@@ -32,12 +32,17 @@ from engine.core.events import EventBus
 from engine.hub import FakeHub
 from engine.pipeline.base import Classification, Decision, ParsedSignal, PipelineResult
 from engine.pipeline.classify import classify_message, RepostTracker
-from engine.pipeline.dedupe import DedupeStore
+from engine.pipeline.dedupe import DedupeStore, signal_content_hash
 from engine.pipeline.execute import ExecutionMode, Executor
 from engine.pipeline.expiry import is_expired
 from engine.pipeline.parse import ParseContext, parse_signal
 from engine.pipeline.risk import SizingMethod, compute_lots
-from engine.pipeline.validate import validate_geometry, validate_stop_distance
+from engine.pipeline.validate import (
+    cost_distance,
+    validate_geometry,
+    validate_net_rr,
+    validate_stop_distance,
+)
 from engine.security import AuthManager, SecretStore
 from engine.store.db import Database, MigrationRunner, Repositories
 from engine.supervisor.service import Service, Supervisor
@@ -107,10 +112,45 @@ class NixoEngine:
                           "Enable live signal intake from configured sources", category="engine"),
             SettingSchema("trading.sizing_method", {"type": "string", "enum": ["percent_risk", "fixed_cash", "fixed_lot"]},
                           "percent_risk", "Sizing method", category="trading"),
-            SettingSchema("trading.base_risk_pct", {"type": "number", "minimum": 0}, 0.5,
-                          "Base risk percent per order set", category="trading"),
+            SettingSchema("trading.base_risk_pct", {"type": "number", "minimum": 0, "maximum": 5}, 0.5,
+                          "Base risk percent per order set (hard cap 5%)", category="trading"),
+            SettingSchema("trading.fixed_cash", {"type": "number", "minimum": 0}, 0.0,
+                          "Fixed cash risk per order set (sizing_method=fixed_cash; must be > 0 to use)",
+                          category="trading"),
+            SettingSchema("trading.fixed_lot", {"type": "number", "minimum": 0}, 0.01,
+                          "Fixed lot size (sizing_method=fixed_lot)", category="trading"),
+            SettingSchema("trading.commission_per_lot", {"type": "number", "minimum": 0}, 14.6,
+                          "Round-trip commission per 1.0 lot, inside the risk cap", category="trading"),
+            SettingSchema("trading.spread_distance", {"type": "number", "minimum": 0}, 0.0,
+                          "Spread cost as price distance, inside the risk cap", category="trading"),
+            SettingSchema("trading.slippage_distance", {"type": "number", "minimum": 0}, 0.0,
+                          "Slippage allowance as price distance, inside the risk cap", category="trading"),
+            SettingSchema("trading.min_net_rr", {"type": "number", "minimum": 0}, 1.0,
+                          "Minimum net risk:reward to TP1 after commission/spread/slippage (0 = off)",
+                          category="trading"),
             SettingSchema("trading.default_stop_distance_xauusd", {"type": "number", "minimum": 0}, 0.0,
                           "Default stop distance for XAUUSD (price units)", category="trading"),
+            SettingSchema("roulette.enabled", {"type": "boolean"}, True,
+                          "Enable roulette (volume/order step progression)", category="roulette"),
+            SettingSchema("roulette.model", {"type": "string", "enum": ["volume", "order", "combined", "off"]},
+                          "combined", "Roulette model", category="roulette"),
+            SettingSchema("roulette.step_size_pct", {"type": "number", "minimum": 0}, 0.5,
+                          "Roulette step size percent", category="roulette"),
+            SettingSchema("roulette.max_steps", {"type": "integer", "minimum": 1}, 3,
+                          "Max volume roulette step", category="roulette"),
+            SettingSchema("roulette.max_risk_pct", {"type": "number", "minimum": 0, "maximum": 5}, 2.0,
+                          "Roulette risk percent cap", category="roulette"),
+            SettingSchema("roulette.volume_step_factor", {"type": "number", "minimum": 0}, 1.0,
+                          "Volume multiplier added per step", category="roulette"),
+            SettingSchema("roulette.split_risk_across_orders", {"type": "boolean"}, False,
+                          "Split risk across roulette orders", category="roulette"),
+            SettingSchema("roulette.initial_order_count", {"type": "integer", "minimum": 1}, 1,
+                          "Initial roulette order count", category="roulette"),
+            SettingSchema("roulette.max_order_count", {"type": "integer", "minimum": 1}, 8,
+                          "Max roulette order count", category="roulette"),
+            SettingSchema("roulette.trigger_pct", {"type": "number", "minimum": 0}, 0.0,
+                          "Account gain % that activates roulette (0 = active immediately)",
+                          category="roulette"),
             SettingSchema("trading.max_open_positions", {"type": "integer", "minimum": 0}, 50,
                           "Max open positions", category="limits"),
             SettingSchema("trading.max_open_risk_pct", {"type": "number", "minimum": 0}, 5.0,
@@ -254,6 +294,9 @@ class NixoEngine:
         if effective == ExecutionMode.DRY_RUN:
             self.adapter = FakeAdapter()
             await self.adapter.start()
+            # Initialize so account_info/symbol_info/tick work in dry-run
+            # (market-entry sizing needs a live tick, never a hardcoded price).
+            await self.adapter.initialize()
         else:
             allowed_symbols = list(self.config.get("mt5.symbol_whitelist") or [])
             self.adapter = MT5Adapter(
@@ -307,11 +350,18 @@ class NixoEngine:
         self.roulette_manager = RouletteManager(
             self.db,
             RouletteConfig(
-                enabled=True,
-                model="combined",
+                enabled=bool(self.config.get("roulette.enabled")),
+                model=str(self.config.get("roulette.model") or "combined"),
                 base_risk_pct=float(self.config.get("trading.base_risk_pct")),
+                step_size_pct=float(self.config.get("roulette.step_size_pct")),
+                max_steps=int(self.config.get("roulette.max_steps")),
+                max_risk_pct=float(self.config.get("roulette.max_risk_pct")),
+                volume_step_factor=float(self.config.get("roulette.volume_step_factor")),
+                split_risk_across_orders=bool(self.config.get("roulette.split_risk_across_orders")),
+                initial_order_count=int(self.config.get("roulette.initial_order_count")),
+                max_order_count=int(self.config.get("roulette.max_order_count")),
             ),
-            AccountRouletteTrigger(trigger_pct=0.0),
+            AccountRouletteTrigger(trigger_pct=float(self.config.get("roulette.trigger_pct"))),
         )
         self.roulette_manager.restore_from_db()
 
@@ -386,6 +436,7 @@ class NixoEngine:
             is_forward=getattr(raw, "is_forward", False),
             is_reply=getattr(raw, "is_reply", False),
             is_edit=getattr(raw, "edit_date", None) is not None,
+            message_id=getattr(raw, "message_id", None) or getattr(raw, "id", None),
         )
         if result.decision == Decision.ACCEPT:
             return True
@@ -441,9 +492,30 @@ class NixoEngine:
         is_forward: bool = False,
         is_reply: bool = False,
         is_edit: bool = False,
+        message_id: Optional[object] = None,
     ) -> PipelineResult:
-        """Run a raw message through the full pipeline."""
+        """Run a raw message through the full pipeline.
+
+        Edited signals with changed levels are processed (content-hash
+        dedupe drops unchanged edits and reposts). Market signals
+        (entry=0) are sized from the live tick; without a tick they are
+        rejected, never sized from a hardcoded price.
+        """
         source = self.repos.get_source(source_id)
+        if source is not None:
+            # DB rows store allowed_symbols/config_json as JSON text; the
+            # parser needs real lists/dicts.
+            import json as _json
+            source = dict(source)
+            for key in ("allowed_symbols", "config_json"):
+                if isinstance(source.get(key), str):
+                    try:
+                        source[key] = _json.loads(source[key])
+                    except Exception:
+                        source[key] = [] if key == "allowed_symbols" else {}
+            if isinstance(source.get("config_json"), dict):
+                for key, value in source["config_json"].items():
+                    source.setdefault(key, value)
         if source is None:
             return PipelineResult(
                 signal_id="", source_id=source_id,
@@ -452,9 +524,19 @@ class NixoEngine:
                 reason="source not configured",
             )
 
+        if self.adapter is None or self.executor is None:
+            return PipelineResult(
+                signal_id="", source_id=source_id,
+                classification=Classification.UNKNOWN,
+                decision=Decision.FAIL,
+                reason="engine not started",
+            )
+
         validity = int(source.get("signal_validity_seconds", 180)) or self.config.get("telegram.signal_validity_seconds")
 
-        # 1. Classify
+        # 1. Classify (genuine edits classify as SIGNAL with is_edit=True;
+        #    accept EDIT too so an edited signal is never dropped here --
+        #    content-hash dedupe below rejects unchanged levels).
         classification = classify_message(
             raw_text,
             is_forward=is_forward,
@@ -464,7 +546,7 @@ class NixoEngine:
             signal_validity_seconds=validity,
         )
 
-        if classification.classification != Classification.SIGNAL:
+        if classification.classification not in (Classification.SIGNAL, Classification.EDIT):
             return PipelineResult(
                 signal_id="", source_id=source_id,
                 classification=classification.classification,
@@ -499,8 +581,40 @@ class NixoEngine:
                 reason="failed to parse signal (missing SL/TP, bad geometry, unknown symbol)",
             )
 
-        # 4. Validate geometry
-        geo = validate_geometry(parsed, parsed.side)
+        # 4. Resolve entry: explicit entry, else live tick (BUY ask / SELL bid).
+        entry = parsed.entry
+        if entry <= 0:
+            tick = None
+            if self.adapter is not None:
+                try:
+                    tick = await self.adapter.tick(parsed.symbol)
+                except Exception:
+                    tick = None
+            if tick is not None:
+                entry = tick.ask if parsed.side == "BUY" else tick.bid
+            if not entry or entry <= 0:
+                return PipelineResult(
+                    signal_id="", source_id=source_id,
+                    classification=Classification.SIGNAL,
+                    decision=Decision.REJECT,
+                    reason="market entry unavailable: no live tick for sizing",
+                )
+
+        # Default stop for market signals can only be priced now.
+        if parsed.sl <= 0 and default_sl_distance and float(default_sl_distance) > 0:
+            d = float(default_sl_distance)
+            parsed.sl = entry - d if parsed.side == "BUY" else entry + d
+        if parsed.sl <= 0:
+            return PipelineResult(
+                signal_id="", source_id=source_id,
+                classification=Classification.SIGNAL,
+                decision=Decision.REJECT,
+                reason="no SL available for sizing",
+            )
+
+        # 5. Validate geometry against the resolved entry (TP beyond entry).
+        from dataclasses import replace as _replace
+        geo = validate_geometry(_replace(parsed, entry=entry), parsed.side)
         if not geo.valid:
             return PipelineResult(
                 signal_id="", source_id=source_id,
@@ -509,12 +623,12 @@ class NixoEngine:
                 reason=geo.reason,
             )
 
-        # 5. Validate stop distance
-        entry = parsed.entry if parsed.entry > 0 else 4050.0  # fallback tick mid
-        min_dist = self.config.get("trading.default_stop_distance_xauusd") * 0.1
-        max_dist = self.config.get("trading.default_stop_distance_xauusd") * 10.0 if self.config.get("trading.default_stop_distance_xauusd") > 0 else 0.0
+        # 6. Validate stop distance
+        default_stop = float(self.config.get("trading.default_stop_distance_xauusd") or 0.0)
+        min_dist = default_stop * 0.1
+        max_dist = default_stop * 10.0 if default_stop > 0 else 0.0
         sd = validate_stop_distance(parsed, entry, min_dist, max_dist)
-        if not sd.valid and parsed.sl > 0:
+        if not sd.valid:
             return PipelineResult(
                 signal_id="", source_id=source_id,
                 classification=Classification.SIGNAL,
@@ -522,45 +636,84 @@ class NixoEngine:
                 reason=sd.reason,
             )
 
-        # 6. Dedupe
-        dedupe = DedupeStore(self.db)
-        ext_msg_id = f"msg:{received_at}"
-        if dedupe.is_processed(source_id, ext_msg_id):
-            return PipelineResult(
-                signal_id="", source_id=source_id,
-                classification=Classification.SIGNAL,
-                decision=Decision.DUPLICATE,
-                reason="duplicate signal id",
-            )
-
-        # 7. Risk sizing
-        method = self.config.get("trading.sizing_method")
-        risk_pct = self.config.get("trading.base_risk_pct")
+        # 7. Symbol info (tick value/size, volume limits) -- required for
+        #    correct sizing and the net-RR gate in every mode.
         try:
+            symbol_info = await self.adapter.symbol_info(parsed.symbol)
             account = await self.adapter.account_info()
         except Exception as exc:
             return PipelineResult(
                 signal_id="", source_id=source_id,
                 classification=Classification.SIGNAL,
                 decision=Decision.FAIL,
-                reason=f"account unavailable: {exc}",
+                reason=f"broker state unavailable: {exc}",
             )
-        equity = account.equity
 
-        stop_distance = abs(entry - parsed.sl) if parsed.sl > 0 else (default_sl_distance or 10.0)
+        # 8. Net RR gate: commission/spread/slippage inside both sides.
+        commission_per_lot = float(self.config.get("trading.commission_per_lot") or 0.0)
+        spread_distance = float(self.config.get("trading.spread_distance") or 0.0)
+        slippage_distance = float(self.config.get("trading.slippage_distance") or 0.0)
+        min_net_rr = float(self.config.get("trading.min_net_rr") or 0.0)
+        rr = validate_net_rr(
+            parsed, entry, min_net_rr,
+            cost_dist=cost_distance(
+                commission_per_lot=commission_per_lot,
+                tick_value=float(symbol_info.tick_value),
+                tick_size=float(symbol_info.tick_size),
+                spread_distance=spread_distance,
+                slippage_distance=slippage_distance,
+            ),
+        )
+        if not rr.valid:
+            return PipelineResult(
+                signal_id="", source_id=source_id,
+                classification=Classification.SIGNAL,
+                decision=Decision.REJECT,
+                reason=rr.reason,
+            )
+
+        # 9. Dedupe: message id (edits bypass it) + content hash (reposts
+        #    and unchanged edits are duplicates; changed edits pass).
+        dedupe = DedupeStore(self.db)
+        content_hash = signal_content_hash(
+            parsed.symbol, parsed.side, parsed.entry, parsed.sl,
+            parsed.tp1, parsed.tp2, parsed.tp3,
+        )
+        ext_msg_id = f"msg:{message_id}" if message_id is not None else None
+        if ext_msg_id and not is_edit and dedupe.is_processed(source_id, ext_msg_id):
+            return PipelineResult(
+                signal_id="", source_id=source_id,
+                classification=Classification.SIGNAL,
+                decision=Decision.DUPLICATE,
+                reason="duplicate signal id",
+            )
+        if dedupe.is_content_processed(source_id, content_hash, int(received_at)):
+            return PipelineResult(
+                signal_id="", source_id=source_id,
+                classification=Classification.SIGNAL,
+                decision=Decision.DUPLICATE,
+                reason="duplicate signal content (repost or unchanged edit)",
+            )
+
+        # 10. Risk sizing from config (commission/spread/slippage in cap).
+        method = self.config.get("trading.sizing_method")
+        stop_distance = abs(entry - parsed.sl)
         try:
             sizing = compute_lots(
                 method=method,
-                equity=equity,
-                risk_pct=risk_pct,
-                risk_cash=0.0,
-                fixed_lot=0.01,
+                equity=account.equity,
+                risk_pct=float(self.config.get("trading.base_risk_pct") or 0.0),
+                risk_cash=float(self.config.get("trading.fixed_cash") or 0.0),
+                fixed_lot=float(self.config.get("trading.fixed_lot") or 0.0),
                 stop_distance=stop_distance,
-                tick_value=1.0,
-                tick_size=0.01,
-                volume_min=0.01,
-                volume_max=1000.0,
-                volume_step=0.01,
+                tick_value=float(symbol_info.tick_value),
+                tick_size=float(symbol_info.tick_size),
+                volume_min=float(symbol_info.volume_min),
+                volume_max=float(symbol_info.volume_max),
+                volume_step=float(symbol_info.volume_step),
+                commission_per_lot=commission_per_lot,
+                spread_distance=spread_distance,
+                slippage_distance=slippage_distance,
             )
         except Exception as exc:
             return PipelineResult(
@@ -570,8 +723,7 @@ class NixoEngine:
                 reason=f"sizing failed: {exc}",
             )
 
-        # 7b. ExecutionGuard: mode/account + symbol whitelist + risk limits
-        symbol_info = None
+        # 11. ExecutionGuard: mode/account + symbol whitelist + risk limits
         if self.execution_mode != ExecutionMode.DRY_RUN:
             if self.execution_guard is None:
                 return PipelineResult(
@@ -581,7 +733,6 @@ class NixoEngine:
                     reason="execution guard not initialized",
                 )
             try:
-                symbol_info = await self.adapter.symbol_info(parsed.symbol)
                 positions = await self.adapter.positions()
             except Exception as exc:
                 return PipelineResult(
@@ -600,7 +751,7 @@ class NixoEngine:
                 price=entry,
                 sl=parsed.sl if parsed.sl > 0 else None,
                 symbol_info=symbol_info,
-                tick_value_per_lot=float(getattr(symbol_info, "tick_value", 1.0) or 1.0),
+                tick_value_per_lot=float(getattr(symbol_info, "tick_value", 0.0) or 0.0),
             )
             if not guard_result.allowed:
                 return PipelineResult(
@@ -610,9 +761,9 @@ class NixoEngine:
                     reason=f"execution guard: {guard_result.reason}",
                 )
 
-        # 8. Execute (DRY-RUN: order_check only)
-        signal_id = f"sig:{source_id}:{received_at}"
-        parsed.signal_id = signal_id  # type: ignore[attr-defined]
+        # 12. Execute (DRY-RUN: order_check only)
+        signal_id = f"sig:{source_id}:{received_at}:{content_hash[:8]}"
+        parsed.signal_id = signal_id
 
         results = await self.executor.execute_signal(
             parsed, source_id, source_alias, account,
@@ -621,8 +772,12 @@ class NixoEngine:
             count=1,
         )
 
-        # Mark dedupe
-        dedupe.mark_processed(source_id, ext_msg_id, f"evt:{_secrets_token()}")
+        # Mark dedupe (message id + content hash)
+        if ext_msg_id:
+            dedupe.mark_processed(source_id, ext_msg_id, f"evt:{_secrets_token()}",
+                                  unix_time=int(received_at))
+        dedupe.mark_content_processed(source_id, content_hash,
+                                      f"evt:{_secrets_token()}", int(received_at))
 
         decision = Decision.ACCEPT if results and results[0].success else Decision.REJECT
         return PipelineResult(

@@ -45,7 +45,27 @@ enum ENUM_STRATEGY
    STRAT_NYAO_STRADDLE= 16, // 17. OCO stop-straddle breakout scalper (Nyao-inspired)
    STRAT_ULTRA_NYAO_HYBRID = 17, // 18. UltraHFT tick entries + Nyao OCO straddle
    STRAT_TG_PUBLIC    = 18, // 19. Public Telegram channel bridge mode
-   STRAT_COPY_SITE    = 19  // 20. Copy-trade station bridge mode
+   STRAT_COPY_SITE    = 19, // 20. Copy-trade station bridge mode
+   STRAT_SCALP_EMA_RSI    = 20, // 21. Scalp: EMA fast/slow cross + RSI filter (closed bars)
+   STRAT_SCALP_BB_REVERT  = 21, // 22. Scalp: Bollinger touch + RSI extreme mean reversion
+   STRAT_SCALP_RANGE_BREAK= 22, // 23. Scalp: N-bar range break + tick-volume expansion
+   STRAT_SCALP_TICK_MOM   = 23  // 24. Scalp: tick momentum vs ATR + spread cap
+};
+// Removed from selection (enum values kept for saved-state compatibility):
+// STRAT_RTM_LFT, STRAT_DREAMS, STRAT_VWAP_RETEST, STRAT_SUPERTREND,
+// STRAT_ATR_MOMENTUM, STRAT_RTM_SCALP, STRAT_LIQ_SCALP, STRAT_EMA_PULLBACK,
+// STRAT_NYAO_STRADDLE, STRAT_ULTRA_NYAO_HYBRID. RunStrategy returns 0 for them.
+
+enum ENUM_NIXO_SL_MODE
+{
+   NIXO_SL_ATR     = 0, // SL = ATR x multiplier (profile / InpATR_Mult)
+   NIXO_SL_POINTS  = 1, // SL = InpSLPoints points
+   NIXO_SL_PERCENT = 2  // SL = InpSLPercent % of current price
+};
+
+enum ENUM_NIXO_ENTRY_MODE
+{
+   NIXO_ENTRY_MARKET = 0 // Market entries only (pending entries are not offered for strategies)
 };
 
 enum ENUM_ROULETTE
@@ -88,7 +108,7 @@ enum ENUM_NIXO_RISK_BASE
 //  INPUTS
 //==================================================================
 input group "══════════ NIXO CORE ══════════"
-input ENUM_STRATEGY InpStrategy       = STRAT_ULTRA_NYAO_HYBRID; // Active Strategy (Hybrid = UltraHFT market + Nyao OCO)
+input ENUM_STRATEGY InpStrategy       = STRAT_ULTRA_HFT; // Active Strategy (removed strategies map to UltraHFT)
 input ENUM_NIXO_TRADING_MODE InpStartupTradingMode = NIXO_MODE_STRATEGY; // Startup mode when no saved mode exists
 input long          InpMagic          = 20261102;        // Magic Number
 input bool          InpOneTradeOnly   = false;           // true = max 1 open trade; false = up to InpMaxOpenPositions
@@ -139,10 +159,18 @@ input group "══════════ STOP LOSS / TAKE PROFIT ════
 input int           InpATR_Period     = 14;              // ATR Period
 input double        InpATR_Mult       = 2.5;             // SL = ATR × Mult
 input int           InpMinSL_Points   = 300;             // Minimum SL distance (points) ★
-input double        InpTP_RR          = 2.0;             // Default Take Profit Risk:Reward (1:2)
+input double        InpTP_RR          = 2.0;             // Take Profit RR: 2.0 = 1:2, 3.0 = 1:3, or any custom value (AutoProfile may override)
 input bool          InpUseBE          = false;           // Break-even enabled
 input double        InpBE_R           = 1.0;             // Break-even trigger (× risk)
-input bool          InpAutoProfile    = false;           // Apply strategy-specific SL/RR profile when switching strategy
+input bool          InpAutoProfile    = true;           // Apply strategy-specific SL/RR profile when switching strategy
+input ENUM_NIXO_SL_MODE InpSLMode     = NIXO_SL_ATR;     // SL mode: ATR / fixed points / % of price
+input int           InpSLPoints       = 300;             // SL distance in points (InpSLMode=POINTS)
+input double        InpSLPercent      = 0.10;            // SL distance as % of price (InpSLMode=PERCENT)
+input ENUM_NIXO_ENTRY_MODE InpEntryMode = NIXO_ENTRY_MARKET; // Entry mode (market only)
+input bool          InpNetRR          = true;            // Net RR: gross up TP for commission+slippage+spread (see NetTPDistance)
+input int           InpEntryCooldownSec = 10;            // Block new strategy entries this many sec after a close / failed entry (0=off)
+input bool          InpDemoOnly       = true;            // true = strategy entries blocked on non-Demo (real) accounts
+input bool          InpIgnoreSavedState = false;         // true = ignore saved GV state, use Inputs as-is
 
 input group "══════════ SCALP MODELS ══════════"
 input int           InpEMA_Fast       = 50;              // Core fast trend EMA
@@ -191,7 +219,7 @@ input int           InpNyaoPendingExpiryMinutes = 5;     // Cancel/re-arm stale 
 
 input group "══════════ TIGHT-STOP SCALPING CONTROLS (v3.7) ══════════"
 input int           InpScalpMinSL_Points = 100;          // Min SL for scalp models (points; gold 100 = $1.00 — lower it on FX M1)
-input double        InpMaxSpreadPctOfSL  = 0.0;          // Skip entry if (spread+commission) > this % of the stop (0=off)
+input double        InpMaxSpreadPctOfSL  = 20.0;          // Skip entry if (spread+commission) > this % of the stop (0=off)
 input int           InpMaxOpenPositions  = 5;            // Max simultaneous Nixo positions (0=unlimited by EA)
 input double        InpMaxOpenRiskPct    = 1.5;          // Total open risk cap across all orders, % equity (0=off)
 input bool          InpAllowHedge        = false;        // Allow simultaneous BUY and SELL positions (hedging accounts)
@@ -210,6 +238,25 @@ input double        InpMicroADXMin       = 15.0;         // Micro Pullback: mini
 input double        InpSqueezeBoxATR     = 0.90;         // Squeeze: max 3-bar box height (ATR)
 input double        InpDipRSI            = 25.0;         // RSI-3 Dip: oversold level (overbought = 100-x)
 input int           InpEnsembleMinVotes  = 1;            // Ensemble: minimum agreeing models
+
+input group "══════════ NEW SCALP STRATEGIES (20-23) ══════════"
+input int           InpScalpEmaFast      = 9;            // EMA-RSI scalp: fast EMA period
+input int           InpScalpEmaSlow      = 21;           // EMA-RSI scalp: slow EMA period
+input int           InpScalpRSIPeriod    = 14;           // Scalp RSI period (EMA-RSI + BB-Revert)
+input double        InpScalpEmaRsiBuyMin = 50.0;         // EMA-RSI: min RSI for BUY cross
+input double        InpScalpEmaRsiSellMax= 50.0;         // EMA-RSI: max RSI for SELL cross
+input double        InpScalpRSIExtreme   = 75.0;         // EMA-RSI: reject BUY above / SELL below 100-x
+input int           InpScalpBBPeriod     = 20;           // BB-Revert: Bollinger period
+input double        InpScalpBBDeviation  = 2.0;          // BB-Revert: Bollinger deviation
+input double        InpScalpBBRSIOversold= 30.0;         // BB-Revert: RSI oversold for BUY
+input double        InpScalpBBRSIOverbought = 70.0;      // BB-Revert: RSI overbought for SELL
+input int           InpScalpRangeBars    = 20;           // Range-Break: lookback bars for the range
+input double        InpScalpVolMult      = 1.5;          // Range-Break: tick volume vs average multiple
+input double        InpScalpRangeBufferATR = 0.05;       // Range-Break: break buffer in ATR
+input int           InpScalpTickCount    = 20;           // Tick-Mom: ticks in the momentum window (2..63)
+input double        InpScalpTickMoveATR  = 0.15;         // Tick-Mom: min move over window, in ATR
+input double        InpScalpTickMaxSpreadATR = 0.10;     // Tick-Mom: max spread, in ATR (0=off)
+input int           InpScalpTickCooldownSec = 5;         // Tick-Mom: min seconds between signals
 
 input group "══════════ SESSION ══════════"
 input int           InpSessionStartH  = 7;               // Session start hour (broker)
@@ -241,7 +288,7 @@ input bool          InpSignalLabEnabled          = true;       // Consume bridge
 input string        InpSignalInboxFolder         = "NixoBridge\\inbox\\"; // MT5 Common\\Files subfolder
 input string        InpSignalReportFolder        = "NixoBridge\\reports\\";
 input long          InpSignalMagic               = 20261999;   // Separate magic for optional signal copying
-input bool          InpSignalLiveAllowed         = true;       // Safety gate: auto-armed live copy
+input bool          InpSignalLiveAllowed         = false;       // Safety gate: auto-armed live copy
 input ENUM_SIGNAL_MODEL InpSignalLiveModel       = SIGNAL_MODEL_D_COMBINED; // Combined Order + Volume Roulette for live copying
 input bool          InpSignalAllowHedge          = false;      // Allow opposite signal positions in a Hedging account
 input ENUM_SIGNAL_SIZE_MODE InpSignalSizeMode    = SIGNAL_SIZE_RISK_PERCENT;
@@ -342,6 +389,11 @@ double   g_NetProfit = 0.0;
 double   g_TickPrices[8];
 int      g_TickPriceCount = 0;
 int      g_TickPriceHead = 0;
+double   g_ScalpTickBid[64];   // ring buffer for STRAT_SCALP_TICK_MOM
+int      g_ScalpTickCount = 0;
+int      g_ScalpTickHead = 0;
+datetime g_LastScalpTickSignal = 0;
+datetime g_EntryCooldownUntil = 0; // InpEntryCooldownSec gate for new strategy entries
 datetime g_LastTurboEntry = 0;
 long     g_ActiveBatchId = 0;
 int      g_ActiveBatchOrders = 0; // actual executable orders for current batch after broker-volume feasibility check
@@ -444,6 +496,10 @@ int h_EMA8  = INVALID_HANDLE;
 int h_MACD  = INVALID_HANDLE;
 int h_BANDS = INVALID_HANDLE;
 int h_STOCH = INVALID_HANDLE;
+int h_ScalpEmaFast = INVALID_HANDLE;
+int h_ScalpEmaSlow = INVALID_HANDLE;
+int h_ScalpRSI = INVALID_HANDLE;
+int h_ScalpBB = INVALID_HANDLE;
 
 //==================================================================
 //  PANEL GLOBALS
@@ -551,6 +607,39 @@ string CurrentSessionLabel()
 }
 
 //==================================================================
+//  ENTRY COOLDOWN + STRATEGY SELECTION
+//==================================================================
+void ArmEntryCooldown()
+{
+   if(InpEntryCooldownSec > 0)
+      g_EntryCooldownUntil = TimeCurrent() + (datetime)InpEntryCooldownSec;
+}
+
+bool EntryCooldownActive()
+{
+   return (InpEntryCooldownSec > 0 && g_EntryCooldownUntil > 0 && TimeCurrent() < g_EntryCooldownUntil);
+}
+
+// Strategies removed from selection; enum values kept for saved-state compat.
+bool IsRemovedStrategy(int s)
+{
+   return (s == STRAT_RTM_LFT || s == STRAT_DREAMS || s == STRAT_VWAP_RETEST ||
+           s == STRAT_SUPERTREND || s == STRAT_ATR_MOMENTUM || s == STRAT_RTM_SCALP ||
+           s == STRAT_LIQ_SCALP || s == STRAT_EMA_PULLBACK ||
+           s == STRAT_NYAO_STRADDLE || s == STRAT_ULTRA_NYAO_HYBRID);
+}
+
+bool IsSelectableStrategy(int s)
+{
+   return (s == STRAT_SAFE_BREAK || s == STRAT_EMA_ADX_MTF || s == STRAT_MICRO_PB ||
+           s == STRAT_SQUEEZE || s == STRAT_DIP_RSI3 || s == STRAT_ENSEMBLE ||
+           s == STRAT_TICK_TURBO || s == STRAT_ULTRA_HFT ||
+           s == STRAT_TG_PUBLIC || s == STRAT_COPY_SITE ||
+           s == STRAT_SCALP_EMA_RSI || s == STRAT_SCALP_BB_REVERT ||
+           s == STRAT_SCALP_RANGE_BREAK || s == STRAT_SCALP_TICK_MOM);
+}
+
+//==================================================================
 //  STRATEGY NAMES / PROFILES
 //==================================================================
 string StratShort(int s)
@@ -577,6 +666,10 @@ string StratShort(int s)
       case 17: return "ULTRA+NYAO";
       case 18: return "TG PUBLIC";
       case 19: return "COPIER FEED";
+      case 20: return "SC EMA-RSI";
+      case 21: return "SC BB-REV";
+      case 22: return "SC RANGE";
+      case 23: return "SC TICKMOM";
    }
    return "?";
 }
@@ -606,6 +699,10 @@ void ApplyProfile(int s)
       case 17: g_ATRMult = 0.90; g_TPRR = 3.0; break;   // UltraHFT market entries + Nyao OCO pending entries
       case 18: g_ATRMult = 1.15; g_TPRR = 2.0; break;   // public Telegram feed bridge: moderate risk, patient exits
       case 19: g_ATRMult = 1.10; g_TPRR = 1.8; break;   // copy-trade provider bridge: conservative but responsive
+      case 20: g_ATRMult = 1.0;  g_TPRR = 1.5; break;   // scalp EMA-RSI cross
+      case 21: g_ATRMult = 1.0;  g_TPRR = 1.2; break;   // scalp BB mean reversion
+      case 22: g_ATRMult = 1.1;  g_TPRR = 1.8; break;   // scalp range break
+      case 23: g_ATRMult = 0.9;  g_TPRR = 1.5; break;   // scalp tick momentum
    }
 }
 
@@ -617,6 +714,11 @@ bool IsGoldSymbol()
 void InitSettingsFromInputs()
 {
    g_Strategy     = (int)InpStrategy;
+   if(IsRemovedStrategy(g_Strategy))
+   {
+      PrintFormat("STRATEGY %d was removed from selection; using STRAT_ULTRA_HFT instead.", g_Strategy);
+      g_Strategy = STRAT_ULTRA_HFT;
+   }
    g_ExitProfile  = -1;
    g_BaseRisk     = InpBaseRisk;
    g_ATRMult      = InpATR_Mult;
@@ -654,7 +756,9 @@ void InitSettingsFromInputs()
 //==================================================================
 string GVKey(string n)
 {
-   return StringFormat("NIXO500_%I64d_%I64d_%s", AccountInfoInteger(ACCOUNT_LOGIN), InpMagic, n);
+   // Namespace includes symbol + timeframe so charts do not share state.
+   // (Prefix shortened to stay inside the 63-char GlobalVariable name limit.)
+   return StringFormat("N500_%I64d_%I64d_%s_%d_%s", AccountInfoInteger(ACCOUNT_LOGIN), InpMagic, _Symbol, (int)_Period, n);
 }
 
 int OrderCountCap()
@@ -787,6 +891,7 @@ void SaveState()
 
 void LoadState()
 {
+   if(InpIgnoreSavedState) { Print("LoadState skipped: InpIgnoreSavedState=true, using Inputs as-is."); return; }
    if(MQLInfoInteger(MQL_TESTER)) return;
    if(!GlobalVariableCheck(GVKey("SE"))) return;
 
@@ -815,7 +920,12 @@ void LoadState()
    if(GlobalVariableCheck(GVKey("S_STRAT")))
    {
       int s = (int)GlobalVariableGet(GVKey("S_STRAT"));
-      if(s >= 0 && s <= 19) g_Strategy = s;
+      if(s >= 0 && s <= 23) g_Strategy = s;
+      if(IsRemovedStrategy(g_Strategy))
+      {
+         PrintFormat("Saved strategy %d was removed from selection; using STRAT_ULTRA_HFT instead.", g_Strategy);
+         g_Strategy = STRAT_ULTRA_HFT;
+      }
       g_BaseRisk     = GlobalVariableGet(GVKey("S_BASE"));
       g_ATRMult      = GlobalVariableGet(GVKey("S_SL"));
       g_TPRR         = GlobalVariableGet(GVKey("S_RR"));
@@ -2032,6 +2142,12 @@ void SignalPendingExpirySettings(ENUM_ORDER_TYPE_TIME &timeType,datetime &expira
       Print("SIGNAL NOTE: broker has no specified/day pending expiration; local expiry requires MT5/VPS to remain running.");
 }
 
+// InpDemoOnly gate for strategy entries (TryOpen / Nyao straddle).
+bool DemoOnlyBlocks()
+{
+   return (InpDemoOnly && AccountInfoInteger(ACCOUNT_TRADE_MODE) != ACCOUNT_TRADE_MODE_DEMO);
+}
+
 // Fail-closed control gate for live signal copy: master armed + fresh ea_status heartbeat + Demo account.
 bool ControlGateAllowsLive()
 {
@@ -2041,7 +2157,8 @@ bool ControlGateAllowsLive()
    int h=FileOpen(ctrl,FILE_READ|FILE_TXT|FILE_ANSI|FILE_COMMON);
    if(h==INVALID_HANDLE) return false;
    string c=FileReadString(h); FileClose(h);
-   if(StringFind(c,"\"master_armed\"")<0 || StringFind(c,"true")<0) return false;
+   // Exact master_armed=true only (a stray "true" elsewhere must not arm live copy).
+   if(StringFind(c,"\"master_armed\":true")<0 && StringFind(c,"\"master_armed\": true")<0) return false;
    string stat=common+"\\NixoBridge\\ea_status.json";
    h=FileOpen(stat,FILE_READ|FILE_TXT|FILE_ANSI|FILE_COMMON);
    if(h==INVALID_HANDLE) return false;
@@ -2058,9 +2175,10 @@ bool ControlGateAllowsLive()
       else if(StringLen(digits)>0) break;
    }
    if(StringLen(digits)==0) return false;
-   double stamp=StringToInteger(digits);
-   if(TimeCurrent()-(datetime)stamp>15) return false;
-   return true;
+   long stamp=(long)StringToInteger(digits);
+   long age=(long)TimeGMT()-stamp; // heartbeat stamp is unix/GMT, not broker server time
+   if(age>15 || age<-15) return false;
+   return AccountInfoInteger(ACCOUNT_TRADE_MODE)==ACCOUNT_TRADE_MODE_DEMO;
 }
 
 void SignalExecuteLive(string signalId,string sourceId,int side,int kind,double entry,double sl,double tp1,double tp2,double tp3)
@@ -2309,7 +2427,7 @@ void SignalApplyEvent(string signalId,string sourceId,string action,int side,int
    }
 }
 
-bool ParseBridgeSignalLine(string line, string &signalId, string &sourceId, string &action, string &symbol,
+bool ParseBridgeSignalLine(string line, string &eventUid, string &signalId, string &sourceId, string &action, string &symbol,
                      string &sideText, string &kindText, double &entry, double &sl, double &tp1, double &tp2, double &tp3,
                      long &signalUnix)
 {
@@ -2318,6 +2436,7 @@ bool ParseBridgeSignalLine(string line, string &signalId, string &sourceId, stri
    int n=StringSplit(line,sep,f);
    if(n >= 14 && f[0] == "NIXO_SIG_V1")
    {
+      eventUid = f[1];
       signalId = f[2]; sourceId = f[3]; action = f[4]; symbol = f[5]; sideText = f[6]; kindText = f[7];
       entry = StringToDouble(f[8]); sl = StringToDouble(f[9]); tp1 = StringToDouble(f[10]); tp2 = StringToDouble(f[11]); tp3 = StringToDouble(f[12]);
       signalUnix = (long)StringToInteger(f[13]);
@@ -2349,6 +2468,7 @@ bool ParseBridgeSignalLine(string line, string &signalId, string &sourceId, stri
       tp2 = (idx < count ? StringToDouble(parts[idx++]) : 0.0);
       tp3 = (idx < count ? StringToDouble(parts[idx++]) : 0.0);
       signalId = StringFormat("TG_%s_%d", symbol, (int)TimeCurrent());
+      eventUid = signalId; // compact format has no event_uid; signal id is unique per message
       signalUnix = (long)TimeGMT();
       kindText = "MARKET";
       return true;
@@ -2364,10 +2484,10 @@ void ProcessOneSignalFile(string fileName)
    string line=FileReadString(h); FileClose(h);
    FileDelete(path,FILE_COMMON);
    if(StringLen(line)<10) return;
-   string signalId="", sourceId="", action="", symbol="", sideText="", kindText="";
+   string eventUid="", signalId="", sourceId="", action="", symbol="", sideText="", kindText="";
    double entry=0.0, sl=0.0, tp1=0.0, tp2=0.0, tp3=0.0;
    long signalUnix=0;
-   if(!ParseBridgeSignalLine(line, signalId, sourceId, action, symbol, sideText, kindText, entry, sl, tp1, tp2, tp3, signalUnix))
+   if(!ParseBridgeSignalLine(line, eventUid, signalId, sourceId, action, symbol, sideText, kindText, entry, sl, tp1, tp2, tp3, signalUnix))
    {
       string f[]; ushort sep=StringGetCharacter("|",0);
       int n=StringSplit(line,sep,f);
@@ -2379,23 +2499,34 @@ void ProcessOneSignalFile(string fileName)
       string f[]; ushort sep=StringGetCharacter("|",0);
       int n=StringSplit(line,sep,f);
       if(n<14 || f[0]!="NIXO_SIG_V1") { Print("SIGNAL BRIDGE rejected malformed event file: ",fileName); return; }
-      signalId = f[2]; sourceId = f[3]; action = f[4]; symbol = f[5]; sideText = f[6]; kindText = f[7];
+      eventUid = f[1]; signalId = f[2]; sourceId = f[3]; action = f[4]; symbol = f[5]; sideText = f[6]; kindText = f[7];
       entry = StringToDouble(f[8]); sl = StringToDouble(f[9]); tp1 = StringToDouble(f[10]); tp2 = StringToDouble(f[11]); tp3 = StringToDouble(f[12]);
       signalUnix = (long)StringToInteger(f[13]);
    }
-   long signalHash=SignalHash(signalId);
-   string seenKey=SignalGlobalKey(signalHash,"SEEN");
-   if(GlobalVariableCheck(seenKey)) return;
-   GlobalVariableSet(seenKey,(double)TimeCurrent());
+   // Basic validation FIRST: a malformed/stale/wrong-symbol event must not
+   // consume the dedupe key (a corrected resend has to stay possible).
    if(!SignalSymbolMatches(symbol))
    { PrintFormat("SIGNAL BRIDGE ignored symbol=%s on chart=%s",symbol,_Symbol); return; }
    int side=(sideText=="BUY"?1:(sideText=="SELL"?-1:0));
    int kind=(kindText=="LIMIT"?1:(kindText=="STOP"?2:0));
+   if(action!="NEW" && action!="EDIT" && action!="BE" && action!="CLOSE" && action!="CANCEL")
+   { PrintFormat("SIGNAL BRIDGE rejected unknown action=%s | %s",action,signalId); return; }
    if(action=="NEW" && InpBridgeMaxAgeSeconds>0 && signalUnix>0 && (long)TimeGMT()-signalUnix>InpBridgeMaxAgeSeconds)
    { PrintFormat("SIGNAL BRIDGE ignored stale feed signal | id=%s | age=%I64d sec",signalId,(long)TimeGMT()-signalUnix); return; }
-   if(side==0 || (action!="BE" && (sl<=0.0 || (tp1<=0.0 && tp2<=0.0 && tp3<=0.0))))
-   { PrintFormat("SIGNAL BRIDGE rejected incomplete signal | %s",signalId); return; }
-   string newKey=SignalGlobalKey(SignalHash(signalId),"NEW");
+   bool incomplete = (side==0) ||
+                     (action=="NEW"  && (sl<=0.0 || (tp1<=0.0 && tp2<=0.0 && tp3<=0.0))) ||
+                     (action=="EDIT" && sl<=0.0 && tp1<=0.0 && tp2<=0.0 && tp3<=0.0);
+   // BE / CLOSE / CANCEL legitimately carry no SL/TP.
+   if(incomplete)
+   { PrintFormat("SIGNAL BRIDGE rejected incomplete signal | %s %s",action,signalId); return; }
+   // Dedupe per EVENT (event_uid), not per signal: EDIT/BE/CLOSE/CANCEL for an
+   // already-seen signal_id must still be processed. Symbol is part of the key.
+   string eventKeyId = (StringLen(eventUid)>0 ? eventUid : signalId+"|"+action);
+   string seenKey=SignalGlobalKey(SignalHash(symbol+"|"+eventKeyId),"SEEN2");
+   if(GlobalVariableCheck(seenKey)) return;
+   GlobalVariableSet(seenKey,(double)TimeCurrent());
+   // NEW is accepted once per signal_id (+symbol); later actions use event_uid above.
+   string newKey=SignalGlobalKey(SignalHash(symbol+"|"+signalId),"NEW");
    if(action=="NEW" && GlobalVariableCheck(newKey)) return;
    if(action=="NEW") GlobalVariableSet(newKey,(double)TimeCurrent());
    PrintFormat("SIGNAL EVENT | %s | source=%s | %s %s | entry=%.*f SL=%.*f TP1=%.*f TP2=%.*f TP3=%.*f",
@@ -3104,12 +3235,18 @@ int OnInit()
    h_MACD  = iMACD(_Symbol, PERIOD_CURRENT, 12, 26, 9, PRICE_CLOSE);
    h_BANDS = iBands(_Symbol, PERIOD_CURRENT, 20, 0, 2.0, PRICE_CLOSE);
    h_STOCH = iStochastic(_Symbol, PERIOD_CURRENT, 5, 3, 3, MODE_SMA, STO_LOWHIGH);
+   h_ScalpEmaFast = iMA(_Symbol, PERIOD_CURRENT, MathMax(2,InpScalpEmaFast), 0, MODE_EMA, PRICE_CLOSE);
+   h_ScalpEmaSlow = iMA(_Symbol, PERIOD_CURRENT, MathMax(3,InpScalpEmaSlow), 0, MODE_EMA, PRICE_CLOSE);
+   h_ScalpRSI = iRSI(_Symbol, PERIOD_CURRENT, MathMax(2,InpScalpRSIPeriod), PRICE_CLOSE);
+   h_ScalpBB = iBands(_Symbol, PERIOD_CURRENT, MathMax(5,InpScalpBBPeriod), 0, MathMax(0.5,InpScalpBBDeviation), PRICE_CLOSE);
 
    if(h_ATR==INVALID_HANDLE || h_STATR==INVALID_HANDLE || h_EMA21==INVALID_HANDLE || h_EMA9==INVALID_HANDLE ||
       h_EMAF==INVALID_HANDLE || h_EMAS==INVALID_HANDLE || h_RSI==INVALID_HANDLE || h_ADX==INVALID_HANDLE ||
       h_HTFFast==INVALID_HANDLE || h_HTFSlow==INVALID_HANDLE || h_RSI3==INVALID_HANDLE ||
       h_EMA3==INVALID_HANDLE || h_EMA8==INVALID_HANDLE || h_MACD==INVALID_HANDLE ||
-      h_BANDS==INVALID_HANDLE || h_STOCH==INVALID_HANDLE)
+      h_BANDS==INVALID_HANDLE || h_STOCH==INVALID_HANDLE ||
+      h_ScalpEmaFast==INVALID_HANDLE || h_ScalpEmaSlow==INVALID_HANDLE ||
+      h_ScalpRSI==INVALID_HANDLE || h_ScalpBB==INVALID_HANDLE)
    {
       Print("OnInit: failed to create indicator handles, error ", GetLastError());
       return INIT_FAILED;
@@ -3274,7 +3411,7 @@ void OnDeinit(const int reason)
    ResourceFree(UI_RES);
    Comment("");
 
-   int hs[] = { h_ATR, h_STATR, h_EMA21, h_EMA9, h_EMAF, h_EMAS, h_RSI, h_ADX, h_HTFFast, h_HTFSlow, h_RSI3, h_EMA3, h_EMA8, h_MACD, h_BANDS, h_STOCH };
+   int hs[] = { h_ATR, h_STATR, h_EMA21, h_EMA9, h_EMAF, h_EMAS, h_RSI, h_ADX, h_HTFFast, h_HTFSlow, h_RSI3, h_EMA3, h_EMA8, h_MACD, h_BANDS, h_STOCH, h_ScalpEmaFast, h_ScalpEmaSlow, h_ScalpRSI, h_ScalpBB };
    for(int i = 0; i < ArraySize(hs); i++)
       if(hs[i] != INVALID_HANDLE) IndicatorRelease(hs[i]);
 }
@@ -3766,7 +3903,11 @@ void DoAction(int act)
    else if(act == ACT_STRATEGY_PREV || act == ACT_STRATEGY_NEXT)
    {
       int dir = (act == ACT_STRATEGY_NEXT) ? 1 : -1;
-      g_Strategy = (g_Strategy + dir + 20) % 20;
+      for(int step=0; step<24; step++)
+      {
+         g_Strategy = (g_Strategy + dir + 24) % 24;
+         if(IsSelectableStrategy(g_Strategy)) break; // skip removed strategies
+      }
       g_PortfolioMode = false;
       if(g_Strategy == STRAT_TICK_TURBO) g_TurboEnabled = true; // selecting Tick Turbo arms its execution mode
       if(InpAutoProfile) ApplyProfile(g_Strategy);
@@ -3795,6 +3936,9 @@ void OnTick()
       g_TickPrices[g_TickPriceHead] = tickBid;
       g_TickPriceHead = (g_TickPriceHead + 1) % 8;
       if(g_TickPriceCount < 8) g_TickPriceCount++;
+      g_ScalpTickBid[g_ScalpTickHead] = tickBid;
+      g_ScalpTickHead = (g_ScalpTickHead + 1) % 64;
+      if(g_ScalpTickCount < 64) g_ScalpTickCount++;
    }
 
    datetime today = BrokerDayStart();
@@ -3829,6 +3973,7 @@ void OnTick()
    if(IsSpreadTooHigh()) return;
    if(InpUseSession && !IsInSession()) return;
 
+   if(IsRemovedStrategy(g_Strategy)) return; // removed: no strategy entries (incl. Nyao/hybrid)
    // Nyao-style straddle uses two server-side stop orders with OCO cancellation.
    bool hybridUltraNyao = (g_Strategy == STRAT_ULTRA_NYAO_HYBRID);
    if(g_Strategy == STRAT_NYAO_STRADDLE || hybridUltraNyao)
@@ -3837,7 +3982,9 @@ void OnTick()
       if(!hybridUltraNyao) return; // pure Nyao is pending-order driven; hybrid continues into UltraHFT below
    }
 
-   bool isTickEngine = (g_Strategy == STRAT_TICK_TURBO || g_Strategy == STRAT_ULTRA_HFT || hybridUltraNyao);
+   if(EntryCooldownActive()) return; // post-close / post-failure entry cooldown
+   bool isTickEngine = (g_Strategy == STRAT_TICK_TURBO || g_Strategy == STRAT_ULTRA_HFT || hybridUltraNyao ||
+                        g_Strategy == STRAT_SCALP_TICK_MOM);
    int barsNeeded = isTickEngine
                     ? 60 // EMA21, Bollinger/Stochastic and prior-candle tick-confluence warm-up
                     : (int)MathMax(InpEMA_Slow + 10, InpSafeBreakoutBars + 20);
@@ -3860,13 +4007,15 @@ void OnTick()
    else if(g_PortfolioMode)
    {
       int buys = 0, sells = 0, firstBuy = -1, firstSell = -1;
-      for(int st = STRAT_SAFE_BREAK; st <= STRAT_EMA_PULLBACK; st++)
+      int kept[5] = {STRAT_SAFE_BREAK, STRAT_EMA_ADX_MTF, STRAT_MICRO_PB, STRAT_SQUEEZE, STRAT_DIP_RSI3};
+      for(int ki = 0; ki < 5; ki++)
       {
+         int st = kept[ki];
          int sg = RunStrategy(st);
          if(sg > 0) { buys++; if(firstBuy < 0) firstBuy = st; }
          if(sg < 0) { sells++; if(firstSell < 0) firstSell = st; }
       }
-      int needed = (int)Clampd(InpEnsembleMinVotes, 1, 6);
+      int needed = (int)Clampd(InpEnsembleMinVotes, 1, 5);
       if(buys >= needed && sells == 0) { signal = 1; signalStrategy = firstBuy; }
       else if(sells >= needed && buys == 0) { signal = -1; signalStrategy = firstSell; }
       else if(buys > 0 && sells > 0 && InpDebug) PrintFormat("PORTFOLIO SKIP: conflicting signals (buy=%d sell=%d)", buys, sells);
@@ -4281,6 +4430,7 @@ void UpdateRouletteState()
 
 void ProcessClosedTrade(double profit, double closedRiskMoney)
 {
+   ArmEntryCooldown(); // no new strategy entries for InpEntryCooldownSec after a full close
    if(g_Stopped) return;
 
    bool flat = (closedRiskMoney > 0.0)
@@ -4464,6 +4614,16 @@ double ActualRiskMoney(ENUM_ORDER_TYPE type, double lot, double price, double sl
 
 bool TryOpen(ENUM_ORDER_TYPE type, string reason)
 {
+   if(DemoOnlyBlocks())
+   {
+      if(InpDebug) Print("TryOpen blocked - InpDemoOnly=true and account is not Demo");
+      return false;
+   }
+   if(reason != "MANUAL" && EntryCooldownActive())
+   {
+      if(InpDebug) Print("TryOpen blocked - entry cooldown after close/failure");
+      return false;
+   }
    if(!TradingModeAllowsEntry(reason))
    {
       if(InpDebug) PrintFormat("ENTRY ROUTER BLOCK | reason=%s | mode=%s | entriesPaused=%s",
@@ -4548,18 +4708,19 @@ bool TryOpen(ENUM_ORDER_TYPE type, string reason)
       return false;
    }
 
+   double tpDist = NetTPDistance(slDist, g_TPRR); // net-of-costs RR when InpNetRR=true
    double sl, tp;
    if(type == ORDER_TYPE_BUY)
    {
       sl = NormalizeDouble(price - slDist, _Digits);
       tp = UseStagedTP() ? 0.0
-                         : (TurboActive() ? 0.0 : NormalizeDouble(price + slDist * g_TPRR, _Digits));
+                         : (TurboActive() ? 0.0 : NormalizeDouble(price + tpDist, _Digits));
    }
    else
    {
       sl = NormalizeDouble(price + slDist, _Digits);
       tp = UseStagedTP() ? 0.0
-                         : (TurboActive() ? 0.0 : NormalizeDouble(price - slDist * g_TPRR, _Digits));
+                         : (TurboActive() ? 0.0 : NormalizeDouble(price - tpDist, _Digits));
    }
 
    // Aggregate risk cap is enforced for single, multi-order, roulette and Turbo entries.
@@ -4640,6 +4801,7 @@ bool TryOpen(ENUM_ORDER_TYPE type, string reason)
 
    if(ownBatch) g_ActiveBatchId = 0;
    Print("Order failed: ", trade.ResultRetcode(), " – ", trade.ResultRetcodeDescription());
+   if(reason != "MANUAL") ArmEntryCooldown(); // failed strategy entry: pause before retrying
    return false;
 }
 
@@ -4941,92 +5103,16 @@ bool FindSwings(int strength, int lookback, int maxPts, SwingPt &H[], SwingPt &L
 //         break below A → price returns to LS-high zone and rejects.
 //   BUY : mirror image.
 //==================================================================
-int Signal_RTM_LFT()
-{
-   SwingPt H[], L[];
-   if(!FindSwings(2, 70, 4, H, L)) return 0;
-   if(ArraySize(H) < 2 || ArraySize(L) < 2) return 0;
+// Signal_RTM_LFT body deleted (strategy removed from selection).
 
-   double atr = GetATR(1);
-   if(atr <= 0) return 0;
-
-   double o1 = iOpen (_Symbol, PERIOD_CURRENT, 1);
-   double c1 = iClose(_Symbol, PERIOD_CURRENT, 1);
-   double h1 = iHigh (_Symbol, PERIOD_CURRENT, 1);
-   double l1 = iLow  (_Symbol, PERIOD_CURRENT, 1);
-   double tol = 0.25 * atr;
-
-   // ---- bearish QM:  H[1] > L[1] > H[0] > L[0]  (shift: bigger = older)
-   if(H[1].shift > L[1].shift && L[1].shift > H[0].shift && H[0].shift > L[0].shift &&
-      H[0].price > H[1].price && L[0].price < L[1].price && L[0].shift <= 30)
-   {
-      double zone = H[1].price;
-      if(MathAbs(zone - g_LastQMZone) > 0.1 * atr &&
-         h1 >= zone - tol && c1 < zone && c1 < o1 && c1 < H[0].price)
-      {
-         g_LastQMZone = zone;
-         return -1;
-      }
-   }
-
-   // ---- bullish QM:  L[1] > H[1] > L[0] > H[0]
-   if(L[1].shift > H[1].shift && H[1].shift > L[0].shift && L[0].shift > H[0].shift &&
-      L[0].price < L[1].price && H[0].price > H[1].price && H[0].shift <= 30)
-   {
-      double zone = L[1].price;
-      if(MathAbs(zone - g_LastQMZone) > 0.1 * atr &&
-         l1 <= zone + tol && c1 > zone && c1 > o1 && c1 > L[0].price)
-      {
-         g_LastQMZone = zone;
-         return 1;
-      }
-   }
-   return 0;
-}
 
 //==================================================================
 //  STRATEGY 2 – Dreams Liquidity Sweep
 //  Sweep of the N-bar high/low, strong rejection wick, close back
 //  inside; optionally only in the direction of EMA200.
 //==================================================================
-int Signal_Dreams()
-{
-   double atr = GetATR(1);
-   if(atr <= 0) return 0;
+// Signal_Dreams body deleted (strategy removed from selection).
 
-   double o1 = iOpen (_Symbol, PERIOD_CURRENT, 1);
-   double c1 = iClose(_Symbol, PERIOD_CURRENT, 1);
-   double h1 = iHigh (_Symbol, PERIOD_CURRENT, 1);
-   double l1 = iLow  (_Symbol, PERIOD_CURRENT, 1);
-
-   double rng = h1 - l1;
-   if(rng <= 0 || rng > 3.0 * atr) return 0;       // skip news spikes
-
-   double hiN = 0, loN = DBL_MAX;
-   for(int i = 2; i <= InpSweepBars + 1; i++)
-   {
-      hiN = MathMax(hiN, iHigh(_Symbol, PERIOD_CURRENT, i));
-      loN = MathMin(loN, iLow (_Symbol, PERIOD_CURRENT, i));
-   }
-
-   double lowWick = MathMin(o1, c1) - l1;
-   double upWick  = h1 - MathMax(o1, c1);
-
-   bool sweepLow  = (l1 < loN && c1 > loN && lowWick >= 0.5 * atr && (c1 - l1) / rng >= 0.6);
-   bool sweepHigh = (h1 > hiN && c1 < hiN && upWick  >= 0.5 * atr && (h1 - c1) / rng >= 0.6);
-
-   if(InpTrendFilter)
-   {
-      double e200[];
-      if(!GetBuf(h_EMAS, 0, 0, 3, e200)) return 0;
-      if(sweepLow  && c1 < e200[1]) sweepLow  = false;
-      if(sweepHigh && c1 > e200[1]) sweepHigh = false;
-   }
-
-   if(sweepLow)  return 1;
-   if(sweepHigh) return -1;
-   return 0;
-}
 
 //==================================================================
 //  STRATEGY 3 – SAFE BREAKOUT SCALPER
@@ -5123,71 +5209,16 @@ int Signal_EMA_ADX_MTF()
 //  VWAP helper: broker-day anchored VWAP from CLOSED-bar tick volume.
 //  On spot FX this is a tick-volume VWAP proxy, not centralized volume.
 //==================================================================
-bool GetSessionVWAP(double &vwap)
-{
-   vwap = 0.0;
-   datetime dayStart = BrokerDayStart();
-   datetime lastClosed = iTime(_Symbol, PERIOD_CURRENT, 1);
-   if(lastClosed <= dayStart) return false;
+// GetSessionVWAP body deleted (strategy removed from selection).
 
-   MqlRates rates[];
-   int copied = CopyRates(_Symbol, PERIOD_CURRENT, dayStart, lastClosed, rates);
-   if(copied < 2) return false;
-
-   double pv=0.0, volSum=0.0;
-   for(int i=0; i<copied; i++)
-   {
-      double v=(rates[i].tick_volume > 0) ? (double)rates[i].tick_volume : 1.0;
-      double typical=(rates[i].high + rates[i].low + rates[i].close)/3.0;
-      pv += typical*v;
-      volSum += v;
-   }
-   if(volSum<=0.0) return false;
-   vwap=pv/volSum;
-   return (vwap>0.0);
-}
 
 //==================================================================
 //  STRATEGY 5 – VWAP RETEST + EMA9 + PRICE-ACTION SCALPER
 //  Adapted from an open-source TradingView intraday momentum setup.
 //  FX/CFD VWAP uses broker tick volume and broker-day anchoring.
 //==================================================================
-int Signal_VWAPRetest()
-{
-   MqlDateTime tm; TimeToStruct(TimeCurrent(),tm);
-   if(InpVWAPSessionStartH != InpVWAPSessionEndH)
-   {
-      if(InpVWAPSessionStartH < InpVWAPSessionEndH)
-      {
-         if(tm.hour<InpVWAPSessionStartH || tm.hour>=InpVWAPSessionEndH) return 0;
-      }
-      else if(tm.hour>=InpVWAPSessionEndH && tm.hour<InpVWAPSessionStartH) return 0;
-   }
+// Signal_VWAPRetest body deleted (strategy removed from selection).
 
-   double vwap, ema9[];
-   if(!GetSessionVWAP(vwap)) return 0;
-   if(!GetBuf(h_EMA9,0,0,5,ema9)) return 0;
-   double atr=GetATR(1);
-   if(atr<=0.0) return 0;
-   double o1=iOpen(_Symbol,PERIOD_CURRENT,1), c1=iClose(_Symbol,PERIOD_CURRENT,1);
-   double h1=iHigh(_Symbol,PERIOD_CURRENT,1), l1=iLow(_Symbol,PERIOD_CURRENT,1);
-   double body=MathAbs(c1-o1);
-   double lowerWick=MathMin(o1,c1)-l1;
-   double upperWick=h1-MathMax(o1,c1);
-   double buf=MathMax(0.03,InpVWAPBufferATR)*atr;
-   int n=(int)Clampd(InpVWAPRetestBars,1,8);
-   bool retestBuy=false, retestSell=false;
-   for(int i=1;i<=n;i++)
-   {
-      if(iLow(_Symbol,PERIOD_CURRENT,i)<=vwap+buf) retestBuy=true;
-      if(iHigh(_Symbol,PERIOD_CURRENT,i)>=vwap-buf) retestSell=true;
-   }
-   bool bullCandle=(c1>o1 && (lowerWick>=0.7*body || body>=InpMomentumMinBodyATR*atr));
-   bool bearCandle=(c1<o1 && (upperWick>=0.7*body || body>=InpMomentumMinBodyATR*atr));
-   if(c1>vwap && ema9[1]>vwap && ema9[1]>ema9[2] && retestBuy && bullCandle && c1>ema9[1]) return 1;
-   if(c1<vwap && ema9[1]<vwap && ema9[1]<ema9[2] && retestSell && bearCandle && c1<ema9[1]) return -1;
-   return 0;
-}
 
 //==================================================================
 //  STRATEGY 6 – SUPERTREND + ADX/DMI SCALPER
@@ -5195,97 +5226,19 @@ int Signal_VWAPRetest()
 //  Entry: confirmed Supertrend direction on closed bars, EMA21 alignment,
 //  DI agreement, ADX strength and a fresh pullback/reclaim near EMA9.
 //==================================================================
-int SupertrendDirection(int shift, double &lineOut)
-{
-   lineOut = 0.0;
-   int n = (int)Clampd(InpSupertrendLookback, 40, 250);
-   MqlRates rates[]; double atr[];
-   ArraySetAsSeries(rates, true); ArraySetAsSeries(atr, true);
-   int gotR = CopyRates(_Symbol, PERIOD_CURRENT, shift, n, rates);
-   int gotA = CopyBuffer(h_STATR, 0, shift, n, atr);
-   if(gotR < 20 || gotA != gotR) return 0;
-   int oldest = gotR - 1;
-   double prevUpper = (rates[oldest].high + rates[oldest].low) * 0.5 + InpSupertrendMultiplier * atr[oldest];
-   double prevLower = (rates[oldest].high + rates[oldest].low) * 0.5 - InpSupertrendMultiplier * atr[oldest];
-   int trend = 1;
-   double st = prevLower;
-   for(int i = oldest - 1; i >= 0; i--)
-   {
-      double mid = (rates[i].high + rates[i].low) * 0.5;
-      double basicUpper = mid + InpSupertrendMultiplier * atr[i];
-      double basicLower = mid - InpSupertrendMultiplier * atr[i];
-      double finalUpper = (basicUpper < prevUpper || rates[i+1].close > prevUpper) ? basicUpper : prevUpper;
-      double finalLower = (basicLower > prevLower || rates[i+1].close < prevLower) ? basicLower : prevLower;
-      if(trend < 0 && rates[i].close > finalUpper) trend = 1;
-      else if(trend > 0 && rates[i].close < finalLower) trend = -1;
-      st = (trend > 0) ? finalLower : finalUpper;
-      prevUpper = finalUpper; prevLower = finalLower;
-   }
-   lineOut = st;
-   return trend;
-}
+// SupertrendDirection body deleted (strategy removed from selection).
 
-int Signal_SupertrendScalp()
-{
-   double stLine = 0.0, e9[], e21[], adx[], pdi[], mdi[], rsi[];
-   int stNow = SupertrendDirection(1, stLine);
-   if(stNow == 0) return 0;
-   if(!GetBuf(h_EMA9,0,0,4,e9) || !GetBuf(h_EMA21,0,0,4,e21) ||
-      !GetBuf(h_ADX,0,0,3,adx) || !GetBuf(h_ADX,1,0,3,pdi) ||
-      !GetBuf(h_ADX,2,0,3,mdi) || !GetBuf(h_RSI,0,0,3,rsi)) return 0;
-   double atr = GetATR(1);
-   if(atr <= 0.0 || adx[1] < InpMomentumADXMin) return 0;
-   double o1=iOpen(_Symbol,PERIOD_CURRENT,1), c1=iClose(_Symbol,PERIOD_CURRENT,1);
-   double h1=iHigh(_Symbol,PERIOD_CURRENT,1), l1=iLow(_Symbol,PERIOD_CURRENT,1);
-   if(h1-l1 > InpMaxSignalCandleATR * atr) return 0;
-   bool upTrend = stNow > 0 && e21[1] > e21[2] && pdi[1] > mdi[1];
-   bool dnTrend = stNow < 0 && e21[1] < e21[2] && mdi[1] > pdi[1];
-   bool pullBuy = l1 <= e9[1] + 0.18*atr && c1 > e9[1] && c1 > o1 && rsi[1] >= 48 && rsi[1] <= 70;
-   bool pullSell= h1 >= e9[1] - 0.18*atr && c1 < e9[1] && c1 < o1 && rsi[1] <= 52 && rsi[1] >= 30;
-   if(upTrend && pullBuy && c1 > stLine) return 1;
-   if(dnTrend && pullSell && c1 < stLine) return -1;
-   return 0;
-}
+
+// Signal_SupertrendScalp body deleted (strategy removed from selection).
+
 
 //==================================================================
 //  STRATEGY 7 – ATR MOMENTUM CONTINUATION SCALPER
 //  ATR volatility gate + EMA9/EMA21 direction + ADX/DI + RSI momentum
 //  + short micro-range break. Bar-close only: not a tick-fire entry loop.
 //==================================================================
-int Signal_ATRMomentum()
-{
-   double e9[],e21[],adx[],pdi[],mdi[],rsi[];
-   if(!GetBuf(h_EMA9,0,0,3,e9)) return 0;
-   if(!GetBuf(h_EMA21,0,0,3,e21)) return 0;
-   if(!GetBuf(h_ADX,0,0,3,adx)) return 0;
-   if(!GetBuf(h_ADX,1,0,3,pdi)) return 0;
-   if(!GetBuf(h_ADX,2,0,3,mdi)) return 0;
-   if(!GetBuf(h_RSI,0,0,3,rsi)) return 0;
-   double atr=GetATR(1);
-   if(atr<=0.0 || adx[1]<InpMomentumADXMin) return 0;
+// Signal_ATRMomentum body deleted (strategy removed from selection).
 
-   double c1=iClose(_Symbol,PERIOD_CURRENT,1), c2=iClose(_Symbol,PERIOD_CURRENT,2);
-   double o1=iOpen(_Symbol,PERIOD_CURRENT,1), h1=iHigh(_Symbol,PERIOD_CURRENT,1), l1=iLow(_Symbol,PERIOD_CURRENT,1);
-   double body=MathAbs(c1-o1);
-   double range=h1-l1;
-   if(range<=0.0 || range>InpMaxSignalCandleATR*atr || body<InpMomentumMinBodyATR*atr) return 0;
-
-   int lb=(int)Clampd(InpMomentumBreakoutBars,2,8);
-   double priorHigh=-DBL_MAX, priorLow=DBL_MAX;
-   for(int i=2;i<=lb+1;i++)
-   {
-      priorHigh=MathMax(priorHigh,iHigh(_Symbol,PERIOD_CURRENT,i));
-      priorLow=MathMin(priorLow,iLow(_Symbol,PERIOD_CURRENT,i));
-   }
-   bool volatilityOK=range>=MathMax(0.05,InpMomentumMinMoveATR)*atr;
-   bool buy=e9[1]>e21[1] && c1>e9[1] && c1>priorHigh && c1>c2 &&
-            pdi[1]>mdi[1] && rsi[1]>=52.0 && rsi[1]<=78.0;
-   bool sell=e9[1]<e21[1] && c1<e9[1] && c1<priorLow && c1<c2 &&
-             mdi[1]>pdi[1] && rsi[1]<=48.0 && rsi[1]>=22.0;
-   if(volatilityOK && buy) return 1;
-   if(volatilityOK && sell) return -1;
-   return 0;
-}
 
 //==================================================================
 //  v4.8 HELPERS  (open-position limits, cost model, time-stop)
@@ -5388,12 +5341,42 @@ double CostDistance()
    return spread + comm;
 }
 
+// Net RR take-profit distance.
+//   costDist = commissionDist + slippageDist + spread
+//     commissionDist = (round-turn commission per lot / money per point per lot) * _Point
+//     slippageDist   = InpRiskSlippagePoints * _Point
+//     spread         = Ask - Bid
+//   tpDist = RR * (slDist + costDist) + costDist
+// so net profit at TP (tpDist - costDist) / net loss at SL (slDist + costDist) = RR.
+// InpNetRR=false restores the old gross tpDist = RR * slDist.
+double NetTPDistance(double slDist, double rr)
+{
+   if(rr <= 0.0) return 0.0;
+   if(!InpNetRR) return slDist * rr;
+   double costDist = MathMax(0, InpRiskSlippagePoints) * _Point;
+   double mpp = MoneyPerPointPerLot();
+   double commRT = EstimateRoundTurnCommissionPerLot();
+   if(mpp > 0.0 && commRT > 0.0) costDist += (commRT / mpp) * _Point;
+   double spread = SymbolInfoDouble(_Symbol, SYMBOL_ASK) - SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   if(spread > 0.0) costDist += spread;
+   return rr * (slDist + costDist) + costDist;
+}
+
 double ComputeSLDistWithMultiplier(double atrMultiplier)
 {
    double atr = GetATR(1);
    bool scalp = (g_Strategy >= STRAT_SAFE_BREAK);
    double minSL = (scalp ? InpScalpMinSL_Points : InpMinSL_Points) * _Point;
-   double slDist = (atr > 0.0) ? atr * MathMax(0.1,atrMultiplier) : minSL;
+   double slDist;
+   if(InpSLMode == NIXO_SL_POINTS)
+      slDist = MathMax(1, InpSLPoints) * _Point;
+   else if(InpSLMode == NIXO_SL_PERCENT)
+   {
+      double px = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+      slDist = (px > 0.0 && InpSLPercent > 0.0) ? px * InpSLPercent / 100.0 : minSL;
+   }
+   else
+      slDist = (atr > 0.0) ? atr * MathMax(0.1,atrMultiplier) : minSL;
    if(slDist < minSL) slDist = minSL;
    double stopsLevel = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * _Point;
    if(slDist < stopsLevel + 5 * _Point) slDist = stopsLevel + 10 * _Point;
@@ -5442,93 +5425,16 @@ bool TimeStopTriggered(ulong tk, long ptype, double open, double sl, int timeSto
 //  Same structure as RTM+LFT but with 1-bar fractals, a recent break
 //  (≤ N bars) and a wider zone tolerance → many more setups per hour.
 //==================================================================
-int Signal_RTM_Scalp()
-{
-   SwingPt H[], L[];
-   if(!FindSwings(1, 45, 4, H, L)) return 0;
-   if(ArraySize(H) < 2 || ArraySize(L) < 2) return 0;
+// Signal_RTM_Scalp body deleted (strategy removed from selection).
 
-   double atr = GetATR(1);
-   if(atr <= 0.0) return 0;
-
-   double o1 = iOpen (_Symbol, PERIOD_CURRENT, 1);
-   double c1 = iClose(_Symbol, PERIOD_CURRENT, 1);
-   double h1 = iHigh (_Symbol, PERIOD_CURRENT, 1);
-   double l1 = iLow  (_Symbol, PERIOD_CURRENT, 1);
-   if((h1 - l1) > InpMaxSignalCandleATR * atr) return 0;
-   double tol = MathMax(0.05, InpRTMScalpTolATR) * atr;
-   int maxAge = (int)Clampd(InpRTMScalpMaxAge, 4, 40);
-
-   // bearish QM: H[1] > L[1] > H[0] > L[0]  (bigger shift = older)
-   if(H[1].shift > L[1].shift && L[1].shift > H[0].shift && H[0].shift > L[0].shift &&
-      H[0].price > H[1].price && L[0].price < L[1].price && L[0].shift <= maxAge)
-   {
-      double zone = H[1].price;
-      if(MathAbs(zone - g_LastQMZone) > 0.1 * atr &&
-         h1 >= zone - tol && h1 <= H[0].price + 0.1 * atr && c1 < zone && c1 < o1)
-      {
-         g_LastQMZone = zone;
-         return -1;
-      }
-   }
-
-   // bullish QM: L[1] > H[1] > L[0] > H[0]
-   if(L[1].shift > H[1].shift && H[1].shift > L[0].shift && L[0].shift > H[0].shift &&
-      L[0].price < L[1].price && H[0].price > H[1].price && H[0].shift <= maxAge)
-   {
-      double zone = L[1].price;
-      if(MathAbs(zone - g_LastQMZone) > 0.1 * atr &&
-         l1 <= zone + tol && l1 >= L[0].price - 0.1 * atr && c1 > zone && c1 > o1)
-      {
-         g_LastQMZone = zone;
-         return 1;
-      }
-   }
-   return 0;
-}
 
 //==================================================================
 //  STRATEGY 9 – LIQUIDITY SCALP  (micro stop-run reversal)
 //  Sweep of the last N bars' extreme, rejection wick, close back
 //  inside the range, soft EMA bias.  Fires often on M1/M5.
 //==================================================================
-int Signal_LiqScalp()
-{
-   double e21[], e50[];
-   if(!GetBuf(h_EMA21, 0, 0, 4, e21)) return 0;
-   if(!GetBuf(h_EMAF,  0, 0, 3, e50)) return 0;
-   double atr = GetATR(1);
-   if(atr <= 0.0) return 0;
+// Signal_LiqScalp body deleted (strategy removed from selection).
 
-   double o1 = iOpen (_Symbol, PERIOD_CURRENT, 1);
-   double c1 = iClose(_Symbol, PERIOD_CURRENT, 1);
-   double h1 = iHigh (_Symbol, PERIOD_CURRENT, 1);
-   double l1 = iLow  (_Symbol, PERIOD_CURRENT, 1);
-   double rng = h1 - l1;
-   if(rng <= 0.0 || rng > InpMaxSignalCandleATR * 1.2 * atr) return 0;
-
-   int n = (int)Clampd(InpLiqBars, 4, 30);
-   double hiN = -DBL_MAX, loN = DBL_MAX;
-   for(int i = 2; i <= n + 1; i++)
-   {
-      hiN = MathMax(hiN, iHigh(_Symbol, PERIOD_CURRENT, i));
-      loN = MathMin(loN, iLow (_Symbol, PERIOD_CURRENT, i));
-   }
-
-   double lowWick = MathMin(o1, c1) - l1;
-   double upWick  = h1 - MathMax(o1, c1);
-   double wickMin = MathMax(0.10, InpLiqWickATR) * atr;
-
-   bool sweepLow  = (l1 < loN - 0.02 * atr && c1 > loN && lowWick >= wickMin && (c1 - l1) / rng >= 0.55);
-   bool sweepHigh = (h1 > hiN + 0.02 * atr && c1 < hiN && upWick  >= wickMin && (h1 - c1) / rng >= 0.55);
-
-   bool bullBias = (c1 > e50[1] || e21[1] > e21[2]);
-   bool bearBias = (c1 < e50[1] || e21[1] < e21[2]);
-
-   if(sweepLow  && bullBias) return 1;
-   if(sweepHigh && bearBias) return -1;
-   return 0;
-}
 
 //==================================================================
 //  STRATEGY 10 – MICRO PULLBACK SUPER-SCALP (EMA9 / EMA21 / EMA50)
@@ -5639,31 +5545,8 @@ int Signal_DipRSI3()
 //  slope filter, retracement to EMA21, ADX/DI + RSI confirmation.
 //  Original Nixo implementation; no external indicators required.
 //==================================================================
-int Signal_EMAPullback()
-{
-   double e9[], e21[], e50[], adx[], pdi[], mdi[], rsi[];
-   int sb = (int)Clampd(InpPullbackSlopeBars, 2, 10);
-   if(!GetBuf(h_EMA9,0,0,6,e9) || !GetBuf(h_EMA21,0,0,6,e21) ||
-      !GetBuf(h_EMAF,0,0,sb+2,e50) || !GetBuf(h_ADX,0,0,3,adx) ||
-      !GetBuf(h_ADX,1,0,3,pdi) || !GetBuf(h_ADX,2,0,3,mdi) ||
-      !GetBuf(h_RSI,0,0,3,rsi)) return 0;
-   double atr = GetATR(1);
-   if(atr <= 0.0 || adx[1] < InpPullbackADXMin) return 0;
-   double c1=iClose(_Symbol,PERIOD_CURRENT,1), o1=iOpen(_Symbol,PERIOD_CURRENT,1);
-   double h1=iHigh(_Symbol,PERIOD_CURRENT,1), l1=iLow(_Symbol,PERIOD_CURRENT,1);
-   bool up = e9[1] > e21[1] && e21[1] > e50[1] && e50[1] > e50[1+sb] && pdi[1] > mdi[1];
-   bool dn = e9[1] < e21[1] && e21[1] < e50[1] && e50[1] < e50[1+sb] && mdi[1] > pdi[1];
-   bool touchedBuy=false, touchedSell=false;
-   for(int i=1;i<=3;i++)
-   {
-      if(iLow(_Symbol,PERIOD_CURRENT,i) <= e21[i] + InpPullbackTouchATR*atr) touchedBuy=true;
-      if(iHigh(_Symbol,PERIOD_CURRENT,i) >= e21[i] - InpPullbackTouchATR*atr) touchedSell=true;
-   }
-   bool candleOK = (h1-l1) <= InpMaxSignalCandleATR*atr && MathAbs(c1-o1) >= 0.10*atr;
-   if(up && touchedBuy && candleOK && c1>o1 && c1>e9[1] && rsi[1]>=50 && rsi[1]<=70) return 1;
-   if(dn && touchedSell && candleOK && c1<o1 && c1<e9[1] && rsi[1]<=50 && rsi[1]>=30) return -1;
-   return 0;
-}
+// Signal_EMAPullback body deleted (strategy removed from selection).
+
 
 //==================================================================
 //  STRATEGY 14 – ENSEMBLE  (every model votes, conflicts are skipped)
@@ -5671,15 +5554,97 @@ int Signal_EMAPullback()
 int Signal_Ensemble()
 {
    int buys = 0, sells = 0;
-   for(int s = 0; s < STRAT_ENSEMBLE; s++)
+   // Only kept strategies vote (removed strategies never contribute).
+   int kept[5] = {STRAT_SAFE_BREAK, STRAT_EMA_ADX_MTF, STRAT_MICRO_PB, STRAT_SQUEEZE, STRAT_DIP_RSI3};
+   for(int i = 0; i < 5; i++)
    {
-      int sg = RunStrategy(s);
+      int sg = RunStrategy(kept[i]);
       if(sg > 0) buys++;
       else if(sg < 0) sells++;
    }
-   int need = (int)Clampd(InpEnsembleMinVotes, 1, 6);
+   int need = (int)Clampd(InpEnsembleMinVotes, 1, 5);
    if(buys >= need && sells == 0) return 1;
    if(sells >= need && buys == 0) return -1;
+   return 0;
+}
+
+//==================================================================
+//  NEW SCALP STRATEGIES 20-23 (single active strategy, +1/-1/0)
+//  Bar strategies use closed bars only (shift>=1): no repaint.
+//  Spread/session/max-trades/cooldown/risk gates are the shared
+//  OnTick + TryOpen machinery, same as every other strategy.
+//==================================================================
+int Signal_ScalpEmaRsi()
+{
+   double ef[], es[], rsi[];
+   if(!GetBuf(h_ScalpEmaFast,0,0,3,ef) || !GetBuf(h_ScalpEmaSlow,0,0,3,es) ||
+      !GetBuf(h_ScalpRSI,0,0,3,rsi)) return 0;
+   double c1 = iClose(_Symbol, PERIOD_CURRENT, 1);
+   bool crossUp = (ef[2] <= es[2] && ef[1] > es[1]);
+   bool crossDn = (ef[2] >= es[2] && ef[1] < es[1]);
+   if(crossUp && c1 > ef[1] && rsi[1] >= InpScalpEmaRsiBuyMin && rsi[1] <= InpScalpRSIExtreme) return 1;
+   if(crossDn && c1 < ef[1] && rsi[1] <= InpScalpEmaRsiSellMax && rsi[1] >= 100.0 - InpScalpRSIExtreme) return -1;
+   return 0;
+}
+
+int Signal_ScalpBBRevert()
+{
+   double upper[], lower[], rsi[];
+   if(!GetBuf(h_ScalpBB,1,0,3,upper) || !GetBuf(h_ScalpBB,2,0,3,lower) ||
+      !GetBuf(h_ScalpRSI,0,0,3,rsi)) return 0;
+   double o1 = iOpen (_Symbol, PERIOD_CURRENT, 1);
+   double c1 = iClose(_Symbol, PERIOD_CURRENT, 1);
+   double h1 = iHigh (_Symbol, PERIOD_CURRENT, 1);
+   double l1 = iLow  (_Symbol, PERIOD_CURRENT, 1);
+   // Band touch + RSI extreme + rejection close back inside the band.
+   if(l1 <= lower[1] && c1 > lower[1] && c1 > o1 && rsi[1] <= InpScalpBBRSIOversold) return 1;
+   if(h1 >= upper[1] && c1 < upper[1] && c1 < o1 && rsi[1] >= InpScalpBBRSIOverbought) return -1;
+   return 0;
+}
+
+int Signal_ScalpRangeBreak()
+{
+   double atr = GetATR(1);
+   if(atr <= 0.0) return 0;
+   int n = (int)Clampd(InpScalpRangeBars, 5, 100);
+   double hiN = -DBL_MAX, loN = DBL_MAX, volSum = 0.0;
+   for(int i = 2; i <= n + 1; i++)
+   {
+      hiN = MathMax(hiN, iHigh(_Symbol, PERIOD_CURRENT, i));
+      loN = MathMin(loN, iLow (_Symbol, PERIOD_CURRENT, i));
+      volSum += (double)iTickVolume(_Symbol, PERIOD_CURRENT, i);
+   }
+   double avgVol = volSum / n;
+   double vol1 = (double)iTickVolume(_Symbol, PERIOD_CURRENT, 1);
+   if(avgVol <= 0.0 || vol1 < MathMax(1.0, InpScalpVolMult) * avgVol) return 0;
+   double o1 = iOpen (_Symbol, PERIOD_CURRENT, 1);
+   double c1 = iClose(_Symbol, PERIOD_CURRENT, 1);
+   double buf = MathMax(0.0, InpScalpRangeBufferATR) * atr;
+   if(c1 > hiN + buf && c1 > o1) return 1;
+   if(c1 < loN - buf && c1 < o1) return -1;
+   return 0;
+}
+
+int Signal_ScalpTickMom()
+{
+   int k = (int)Clampd(InpScalpTickCount, 2, 63);
+   if(g_ScalpTickCount <= k) return 0;
+   datetime now = TimeCurrent();
+   if(InpScalpTickCooldownSec > 0 && g_LastScalpTickSignal > 0 &&
+      now - g_LastScalpTickSignal < InpScalpTickCooldownSec) return 0;
+   double atr = GetATR(1);
+   if(atr <= 0.0) return 0;
+   MqlTick tick;
+   if(!SymbolInfoTick(_Symbol, tick) || tick.bid <= 0.0 || tick.ask <= 0.0) return 0;
+   double spread = tick.ask - tick.bid;
+   if(InpScalpTickMaxSpreadATR > 0.0 && spread > InpScalpTickMaxSpreadATR * atr) return 0;
+   int oldIdx = (g_ScalpTickHead - 1 - k + 128) % 64;
+   double oldBid = g_ScalpTickBid[oldIdx];
+   if(oldBid <= 0.0) return 0;
+   double move = tick.bid - oldBid;
+   double threshold = MathMax(InpScalpTickMoveATR * atr, spread);
+   if(move >= threshold)  { g_LastScalpTickSignal = now; return 1; }
+   if(move <= -threshold) { g_LastScalpTickSignal = now; return -1; }
    return 0;
 }
 
@@ -5836,6 +5801,21 @@ void CancelNyaoPendingOrders()
 }
 
 
+void CancelNyaoPendingDirection(bool buyLeg)
+{
+   for(int i=OrdersTotal()-1;i>=0;i--)
+   {
+      ulong ticket=OrderGetTicket(i);
+      if(ticket==0) continue;
+      if(OrderGetString(ORDER_SYMBOL)!=_Symbol || OrderGetInteger(ORDER_MAGIC)!=InpMagic) continue;
+      if(StringFind(OrderGetString(ORDER_COMMENT),"Nixo500|NYAO|")!=0) continue;
+      ENUM_ORDER_TYPE t=(ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE);
+      bool isBuy=(t==ORDER_TYPE_BUY_STOP || t==ORDER_TYPE_BUY_STOP_LIMIT);
+      bool isSell=(t==ORDER_TYPE_SELL_STOP || t==ORDER_TYPE_SELL_STOP_LIMIT);
+      if((buyLeg && isBuy) || (!buyLeg && isSell)) trade.OrderDelete(ticket);
+   }
+}
+
 ENUM_ORDER_TYPE_TIME NyaoPendingTimeType(datetime &expiration)
 {
    int modes=(int)SymbolInfoInteger(_Symbol,SYMBOL_EXPIRATION_MODE);
@@ -5889,6 +5869,8 @@ bool NyaoVolatilityOK(double atr)
 // The logic is written independently for Nixo; no repository source is copied.
 void MaintainNyaoStraddle()
 {
+   if(DemoOnlyBlocks()) { CancelNyaoPendingOrders(); return; }
+   if(EntryCooldownActive()) { CancelNyaoPendingOrders(); return; }
    if(!g_Running || g_Stopped || g_DailyStopped) { CancelNyaoPendingOrders(); return; }
    if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !MQLInfoInteger(MQL_TRADE_ALLOWED) ||
       !AccountInfoInteger(ACCOUNT_TRADE_ALLOWED)) return;
@@ -5907,7 +5889,15 @@ void MaintainNyaoStraddle()
    }
 
    bool hasBuy=false, hasSell=false;
-   CountNyaoPending(hasBuy,hasSell);
+   int pendingCount=CountNyaoPending(hasBuy,hasSell);
+   // No double exposure: a direction that already has an open position
+   // must not also carry a pending straddle leg in the same direction.
+   bool buyPosOpen=HasSameDirectionPosition(ORDER_TYPE_BUY);
+   bool sellPosOpen=HasSameDirectionPosition(ORDER_TYPE_SELL);
+   if(buyPosOpen && hasBuy)   { CancelNyaoPendingDirection(true);  hasBuy=false;  pendingCount--; }
+   if(sellPosOpen && hasSell) { CancelNyaoPendingDirection(false); hasSell=false; pendingCount--; }
+   // Pending orders count toward the max-open cap.
+   if(CountMyPositions()+pendingCount>=MaxOpenAllowed()) return;
    if(!g_HedgeEnabled && ((hedgeOffDirection>0 && hasSell) || (hedgeOffDirection<0 && hasBuy)))
    {
       CancelNyaoPendingOrders();
@@ -5933,7 +5923,7 @@ void MaintainNyaoStraddle()
 
    datetime pendingExpiry=0;
    ENUM_ORDER_TYPE_TIME pendingTimeType=NyaoPendingTimeType(pendingExpiry);
-   if(!hasBuy && (g_HedgeEnabled || hedgeOffDirection>0))
+   if(!hasBuy && !buyPosOpen && (g_HedgeEnabled || hedgeOffDirection>0))
    {
       double lotBuy=CalcLot(ORDER_TYPE_BUY,riskLeg,slDist,buyPrice,InpPositionSizeMode==NIXO_SIZE_FIXED_MONEY?InpFixedRiskMoney*(g_HedgeEnabled?0.5:1.0):-1.0);
       if(lotBuy>0.0)
@@ -5941,7 +5931,7 @@ void MaintainNyaoStraddle()
          if(UseStagedTP() && !MultiTPPlanValid(lotBuy))
          { PrintFormat("NYAO BUY skipped: %.4f lots cannot leave a valid runner after three half closes.",lotBuy); return; }
          double sl=NormalizeDouble(buyPrice-slDist,_Digits);
-         double tp=UseStagedTP()?0.0:NormalizeDouble(buyPrice+slDist*3.0,_Digits);
+         double tp=UseStagedTP()?0.0:NormalizeDouble(buyPrice+NetTPDistance(slDist,g_TPRR),_Digits);
          if(InpMaxOpenRiskPct>0.0)
          {
             double reserved=OpenRiskMoney(), proposed=ActualRiskMoney(ORDER_TYPE_BUY,lotBuy,buyPrice,sl);
@@ -5961,7 +5951,7 @@ void MaintainNyaoStraddle()
       }
    }
 
-   if(!hasSell && (g_HedgeEnabled || hedgeOffDirection<0))
+   if(!hasSell && !sellPosOpen && (g_HedgeEnabled || hedgeOffDirection<0))
    {
       double lotSell=CalcLot(ORDER_TYPE_SELL,riskLeg,slDist,sellPrice,InpPositionSizeMode==NIXO_SIZE_FIXED_MONEY?InpFixedRiskMoney*(g_HedgeEnabled?0.5:1.0):-1.0);
       if(lotSell>0.0)
@@ -5969,7 +5959,7 @@ void MaintainNyaoStraddle()
          if(UseStagedTP() && !MultiTPPlanValid(lotSell))
          { PrintFormat("NYAO SELL skipped: %.4f lots cannot leave a valid runner after three half closes.",lotSell); return; }
          double sl=NormalizeDouble(sellPrice+slDist,_Digits);
-         double tp=UseStagedTP()?0.0:NormalizeDouble(sellPrice-slDist*3.0,_Digits);
+         double tp=UseStagedTP()?0.0:NormalizeDouble(sellPrice-NetTPDistance(slDist,g_TPRR),_Digits);
          if(InpMaxOpenRiskPct>0.0)
          {
             double reserved=OpenRiskMoney(), proposed=ActualRiskMoney(ORDER_TYPE_SELL,lotSell,sellPrice,sl);
@@ -5994,24 +5984,30 @@ int RunStrategy(int s)
 {
    switch(s)
    {
-      case STRAT_RTM_LFT:      return Signal_RTM_LFT();
-      case STRAT_DREAMS:       return Signal_Dreams();
+      // removed: RTM_LFT, DREAMS, VWAP_RETEST, SUPERTREND, ATR_MOMENTUM,
+      // RTM_SCALP, LIQ_SCALP, EMA_PULLBACK, NYAO_STRADDLE, ULTRA_NYAO_HYBRID
+      case STRAT_RTM_LFT:      return 0; // removed
+      case STRAT_DREAMS:       return 0; // removed
       case STRAT_SAFE_BREAK:   return Signal_SafeBreakout();
       case STRAT_EMA_ADX_MTF:  return Signal_EMA_ADX_MTF();
-      case STRAT_VWAP_RETEST:  return Signal_VWAPRetest();
-      case STRAT_SUPERTREND: return Signal_SupertrendScalp();
-      case STRAT_ATR_MOMENTUM: return Signal_ATRMomentum();
-      case STRAT_RTM_SCALP:    return Signal_RTM_Scalp();
-      case STRAT_LIQ_SCALP:    return Signal_LiqScalp();
+      case STRAT_VWAP_RETEST:  return 0; // removed
+      case STRAT_SUPERTREND:   return 0; // removed
+      case STRAT_ATR_MOMENTUM: return 0; // removed
+      case STRAT_RTM_SCALP:    return 0; // removed
+      case STRAT_LIQ_SCALP:    return 0; // removed
       case STRAT_MICRO_PB:     return Signal_MicroPullback();
       case STRAT_SQUEEZE:      return Signal_Squeeze();
       case STRAT_DIP_RSI3:     return Signal_DipRSI3();
-      case STRAT_EMA_PULLBACK:    return Signal_EMAPullback();
+      case STRAT_EMA_PULLBACK: return 0; // removed
       case STRAT_ENSEMBLE:     return Signal_Ensemble();
       case STRAT_TICK_TURBO:   return Signal_TickTurbo();
       case STRAT_ULTRA_HFT:    return Signal_UltraHFT();
-      case STRAT_NYAO_STRADDLE:return 0; // managed by server-side OCO pending-order engine
-      case STRAT_ULTRA_NYAO_HYBRID:return Signal_UltraHFT();
+      case STRAT_NYAO_STRADDLE:return 0; // removed
+      case STRAT_ULTRA_NYAO_HYBRID:return 0; // removed
+      case STRAT_SCALP_EMA_RSI:    return Signal_ScalpEmaRsi();
+      case STRAT_SCALP_BB_REVERT:  return Signal_ScalpBBRevert();
+      case STRAT_SCALP_RANGE_BREAK:return Signal_ScalpRangeBreak();
+      case STRAT_SCALP_TICK_MOM:   return Signal_ScalpTickMom();
    }
    return 0;
 }

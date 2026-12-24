@@ -173,7 +173,8 @@ async def test_e2e_dryrun_full_pipeline():
             risk_cash=0.0, fixed_lot=0.0, stop_distance=10.0, tick_value=1.0,
             tick_size=0.01, volume_min=0.01, volume_max=1000.0, volume_step=0.01,
         )
-        assert sizing.lots == 5.0  # 50 / (10 * 1.0) = 5.0
+        # loss/lot = (10 / 0.01) * 1.0 = 1000; lots = 50 / 1000 = 0.05
+        assert sizing.lots == 0.05
 
         # 10. Roulette (per source)
         roulette_cfg = RouletteConfig(
@@ -325,7 +326,8 @@ async def test_e2e_dryrun_sl_default_and_tp_1_3():
             risk_cash=0.0, fixed_lot=0.0, stop_distance=20.0, tick_value=1.0,
             tick_size=0.01, volume_min=0.01, volume_max=1000.0, volume_step=0.01,
         )
-        assert sizing.lots == 2.5
+        # loss/lot = (20 / 0.01) * 1.0 = 2000; raw 0.025 -> floored 0.02
+        assert sizing.lots == 0.02
 
         parsed_with_defaults.signal_id = "src_gold2:sig1"
         order_set = pm.expand_signal_to_sub_orders(

@@ -159,12 +159,28 @@ class RouletteManager:
             "last_updated": state.last_updated,
         })
 
+    def _enabled(self) -> bool:
+        return bool(self.config.enabled) and self.config.model != "off"
+
+    def _step_cap(self) -> int:
+        """Highest reachable step for the configured model.
+
+        Combined must be able to reach max_order_count even when that is
+        above max_steps (the volume cap); the volume multiplier caps its
+        own step at max_steps separately.
+        """
+        if self.config.model == "order":
+            return max(1, self.config.max_order_count)
+        if self.config.model == "combined":
+            return max(1, self.config.max_steps, self.config.max_order_count)
+        return max(1, self.config.max_steps)
+
     def set_config(self, config: RouletteConfig) -> None:
         self.config = config
-        # Apply max_step to existing states
+        # Apply caps to existing states
         for state in self._states.values():
             state.max_step = config.max_steps
-            state.step = min(state.step, config.max_steps)
+            state.step = min(state.step, self._step_cap())
             self._persist_state(state)
 
     def is_activated_for_account(self, current_equity: float) -> bool:
@@ -177,23 +193,26 @@ class RouletteManager:
         self.account_trigger.reset_epoch(equity)
 
     def volume_multiplier(self, source_id: str) -> float:
-        """Volume roulette multiplier = 1 + factor * (step - 1)."""
+        """Volume roulette multiplier = 1 + factor * (step - 1), step capped
+        at max_steps even in combined mode (where step may go higher for
+        the order count)."""
         state = self.get_state(source_id)
-        if not state.activated or self.config.model not in ("volume", "combined"):
+        if not self._enabled() or not state.activated or self.config.model not in ("volume", "combined"):
             return 1.0
-        return 1.0 + max(0.0, self.config.volume_step_factor) * max(0, state.step - 1)
+        volume_step = min(state.step, max(1, self.config.max_steps))
+        return 1.0 + max(0.0, self.config.volume_step_factor) * max(0, volume_step - 1)
 
     def order_count(self, source_id: str) -> int:
-        """Order roulette count."""
+        """Order roulette count, capped at max_order_count."""
         state = self.get_state(source_id)
-        if not state.activated or self.config.model not in ("order", "combined"):
+        if not self._enabled() or not state.activated or self.config.model not in ("order", "combined"):
             return 1
-        return state.step
+        return min(max(1, state.step), max(1, self.config.max_order_count))
 
     def current_risk_pct(self, source_id: str) -> float:
         """Current risk = base_risk_pct * step (capped at max_risk_pct)."""
         state = self.get_state(source_id)
-        if not state.activated:
+        if not self._enabled() or not state.activated:
             return self.config.base_risk_pct
         risk = self.config.base_risk_pct * state.step
         return min(risk, self.config.max_risk_pct)
@@ -204,6 +223,14 @@ class RouletteManager:
         Returns dict with before/after step and action taken.
         """
         state = self.get_state(source_id)
+        if not self._enabled():
+            return {
+                "source_id": source_id,
+                "activated": False,
+                "step_before": state.step,
+                "step_after": state.step,
+                "action": "disabled",
+            }
         if not state.activated:
             return {
                 "source_id": source_id,
@@ -220,15 +247,19 @@ class RouletteManager:
         action = "flat"
 
         if not flat and net_profit > 0.0:
-            # Win
+            # Win: compute volume and order candidates from the SAME step
+            # and take the larger. (Previously they were applied in sequence
+            # and then clamped to max_step, so combined mode could never
+            # reach max_order_count and double-stepped on the way.)
+            candidates = [state.step]
             if self.config.model in ("volume", "combined"):
-                state.step = min(state.max_step, state.step + 1)
+                candidates.append(min(max(1, self.config.max_steps), state.step + 1))
             if self.config.model in ("order", "combined"):
                 if state.step > self.config.max_order_count / 2:
-                    state.step = self.config.max_order_count
+                    candidates.append(self.config.max_order_count)
                 else:
-                    state.step = state.step * 2
-            state.step = min(state.step, state.max_step)
+                    candidates.append(state.step * 2)
+            state.step = min(max(candidates), self._step_cap())
             action = "win"
         elif not flat and net_profit < 0.0:
             # Loss

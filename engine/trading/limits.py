@@ -138,6 +138,7 @@ class LimitManager:
         sl: Optional[float],
         symbol_info,
         tick_value_per_lot: float,
+        tick_size: Optional[float] = None,
     ) -> LimitResult:
         """Evaluate whether a new position may be opened.
 
@@ -173,11 +174,20 @@ class LimitManager:
         open_risk_pct = self._compute_open_risk_pct(
             positions, {symbol: symbol_info}, equity, default_symbol_info=symbol_info
         )
-        # Add candidate risk if SL provided
+        # Add candidate risk if SL provided.
+        # risk_cash = volume * (stop_dist / tick_size) * tick_value_per_lot
+        # (tick_value is per tick, not per price unit).
         candidate_risk_pct = 0.0
         if sl is not None and sl > 0 and price > 0:
+            effective_tick_size = tick_size if tick_size else getattr(symbol_info, "tick_size", 0.0)
+            if not effective_tick_size or effective_tick_size <= 0 or tick_value_per_lot <= 0:
+                return LimitResult(
+                    allowed=False,
+                    reason="invalid_tick_size",
+                    details={"tick_size": effective_tick_size, "tick_value": tick_value_per_lot},
+                )
             stop_dist = abs(price - sl)
-            risk_cash = volume * stop_dist * tick_value_per_lot
+            risk_cash = volume * (stop_dist / effective_tick_size) * tick_value_per_lot
             candidate_risk_pct = risk_cash / equity * 100.0
         total_open_risk_pct = open_risk_pct + candidate_risk_pct
         if total_open_risk_pct > self.config.max_open_risk_pct:
@@ -317,11 +327,14 @@ class LimitManager:
             if p.volume <= 0:
                 continue
             si = symbol_info_map.get(p.symbol, default_symbol_info)
-            if si is None:
-                continue
+            tick_size = getattr(si, "tick_size", 0.0) if si is not None else 0.0
+            if si is None or not tick_size or tick_size <= 0:
+                # Unknown symbol/tick size: risk cannot be bounded -> fail closed.
+                return 1e9
             stop_dist = abs(p.price_open - (p.sl or 0.0))
             if stop_dist > 0:
-                total_risk += p.volume * stop_dist * si.tick_value
+                # tick_value is per tick (tick_size price units), not per unit.
+                total_risk += p.volume * (stop_dist / tick_size) * si.tick_value
         return total_risk / equity * 100.0
 
     def _compute_daily_loss_pct(self, account: AccountInfo, equity: float) -> float:

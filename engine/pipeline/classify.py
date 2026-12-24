@@ -126,8 +126,11 @@ def classify_message(
                 Classification.EDIT, "edit of old untraded message is ignored",
                 is_edit=True,
             )
+        # A genuine edit (levels changed, not an old untraded message) is a
+        # live signal update: process it like a signal. Content-hash dedupe
+        # downstream drops edits whose levels did not actually change.
         return ClassificationResult(
-            Classification.EDIT, "edit message",
+            Classification.SIGNAL, "edited signal with updated levels",
             is_edit=True,
         )
 
