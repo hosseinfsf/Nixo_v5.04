@@ -127,13 +127,14 @@ input bool          InpSplitRiskAcrossOrders = true;     // Keep total batch ris
 input bool          InpTurboMode      = false;           // Turbo execution mode (panel toggle; staged TP remains active)
 
 input group "══════════ RISK LADDER (ROULETTE) ══════════"
-input double        InpBaseRisk       = 0.25;            // Base Risk % (Step 1) – lower risk for many tight-stop trades
-input int           InpMaxStep        = 50;              // Max Risk Step
-input double        InpMaxRiskPct     = 0.50;            // Maximum risk % per trade after risk roulette
-input double        InpRouletteTrigger= 4.00;            // Activate risk roulette after +4% cumulative equity gain (0 = always on)
-input double        InpHardStopPct    = 5.0;             // Stop all trading at -5% from start
-input bool          InpRiskRouletteEnabled = true;      // Arm risk roulette by default; it activates after the equity trigger
-input ENUM_NIXO_RISK_BASE InpRiskBaseMode = NIXO_BASE_EQUITY; // Balance / Equity / Free Margin
+input double        InpBaseRisk       = 0.50;            // Base Risk % (Step 1) of current BALANCE
+input double        InpRouletteStepPct= 0.50;            // Risk % added per roulette step (step2=1.0%, step3=1.5%, ...)
+input int           InpMaxStep        = 50;              // Reset step: a win at this step resets the ladder to step 1
+input double        InpMaxRiskPct     = 2.00;            // Configurable cap on roulette risk % (floor = base risk)
+input double        InpRouletteTrigger= 3.00;            // Activate roulette after +3% BALANCE vs principal (0 = always on)
+input double        InpHardStopPct    = 5.0;             // Halt NEW trades at -5% vs principal (open positions keep SL/TP)
+input bool          InpRiskRouletteEnabled = true;      // Arm risk roulette by default; it activates after the +3% trigger
+input ENUM_NIXO_RISK_BASE InpRiskBaseMode = NIXO_BASE_BALANCE; // Balance (principal+profit) / Equity / Free Margin
 input double        InpMaxLotGold     = 0.00;            // Max lot (Gold; 0=broker max)
 input double        InpMaxLotOther    = 0.00;            // Max lot (other symbols; 0=broker max)
 input ENUM_NIXO_SIZE_MODE InpPositionSizeMode = NIXO_SIZE_RISK_PERCENT; // Percent risk / fixed money / fixed lot
@@ -147,7 +148,8 @@ input double        InpTP1_R               = 1.00;       // TP1 trigger at 1R; c
 input double        InpTP2_R               = 2.00;       // TP2 trigger at 2R; close 50% of remaining volume
 input double        InpRunnerTrailATR      = 1.20;       // After TP3, trail the 12.5% runner by ATR; stop never loosens
 input double        InpCommissionPerLotRT  = 14.6;       // Round-turn commission/lot in account currency; adjust to broker
-input int           InpRiskSlippagePoints = 10;         // Extra adverse points included in risk sizing
+input int           InpRiskSpreadPoints   = 20;         // Spread approx (points) inside risk cap; live spread replaces it when wider
+input int           InpRiskSlippagePoints = 10;         // Slippage approx (points) inside risk sizing / net RR
 
 input group "══════════ DAILY PROFIT PROTECTION ══════════"
 input bool          InpUseDailyProtection = true;        // Daily equity guard
@@ -221,7 +223,7 @@ input group "══════════ TIGHT-STOP SCALPING CONTROLS (v3.7) 
 input int           InpScalpMinSL_Points = 100;          // Min SL for scalp models (points; gold 100 = $1.00 — lower it on FX M1)
 input double        InpMaxSpreadPctOfSL  = 20.0;          // Skip entry if (spread+commission) > this % of the stop (0=off)
 input int           InpMaxOpenPositions  = 5;            // Max simultaneous Nixo positions (0=unlimited by EA)
-input double        InpMaxOpenRiskPct    = 1.5;          // Total open risk cap across all orders, % equity (0=off)
+input double        InpMaxOpenRiskPct    = 2.0;          // Total open risk cap across all orders, % of risk base (0=off)
 input bool          InpAllowHedge        = false;        // Allow simultaneous BUY and SELL positions (hedging accounts)
 input int           InpTimeStopBars      = 0;            // Close a trade that has not reached TimeStopMinR after N bars (0=off)
 input double        InpTimeStopMinR      = 0.25;         // ...minimum favourable move in R
@@ -293,16 +295,18 @@ input ENUM_SIGNAL_MODEL InpSignalLiveModel       = SIGNAL_MODEL_D_COMBINED; // C
 input bool          InpSignalAllowHedge          = false;      // Allow opposite signal positions in a Hedging account
 input ENUM_SIGNAL_SIZE_MODE InpSignalSizeMode    = SIGNAL_SIZE_RISK_PERCENT;
 input double        InpSignalBaseLot             = 0.01;       // Base lot for fixed-lot mode and paper comparison
-input double        InpSignalBaseRiskPct         = 0.10;       // Base order risk % before roulette multipliers
+input double        InpSignalBaseRiskPct         = 0.50;       // Base order risk % of balance (step 1) before roulette
 input double        InpSignalBaseRiskCash        = 10.0;       // Base order cash risk before roulette multipliers
 input double        InpSignalCommissionRTPerLot  = 14.60;      // Round-turn commission estimate per lot
+input int           InpSignalSpreadPoints        = 20;         // Spread approx (points) inside signal risk cap; live replaces when wider
+input int           InpSignalSlippagePoints      = 10;         // Slippage approx (points) inside signal risk cap
 input bool          InpSignalSplitRiskAcrossOrders = true;    // YES keeps basket exposure steady; NO multiplies exposure with order count
 input int           InpSignalInitialOrderCount   = 1;         // Initial Order Roulette count per source
 input int           InpSignalMaxOrderCount        = 8;         // Signal Lab/live order count cap
-input int           InpSignalMaxVolumeStep        = 5;         // Volume Roulette multiplier cap
+input int           InpSignalMaxVolumeStep        = 50;        // Volume Roulette reset step (win here resets to step 1)
 input double        InpSignalVolumeStepFactor     = 1.0;       // Each Volume Roulette step multiplies base size by this factor
 input int           InpSignalMaxLivePositions     = 8;         // Live signal position cap
-input double        InpSignalMaxLiveRiskPct       = 0.50;      // Aggregate live signal risk cap (% equity; 0=off)
+input double        InpSignalMaxLiveRiskPct       = 2.00;      // Aggregate live signal risk cap (% balance; 0=off)
 input int           InpSignalPendingExpiryMinutes = 5;         // Cancel stale signal pending orders after N minutes
 input int           InpSignalMaxAgeSeconds        = 120;       // Ignore new scalp signals older than N seconds (0=off)
 input int           InpSignalPaperSlippagePoints  = 10;        // Conservative virtual execution slippage
@@ -323,7 +327,7 @@ input bool          InpDebug          = true;            // Print debug info
 //==================================================================
 //  GLOBALS
 //==================================================================
-double   g_StartEquity   = 0;
+double   g_StartEquity   = 0;   // PRINCIPAL balance at epoch start (name kept for saved-state compat)
 double   g_CycleStartEq  = 0;
 datetime g_DayStamp     = 0;
 double   g_DayStartEquity= 0;
@@ -359,7 +363,7 @@ bool     g_ManualDeskOpen = false;
 int      g_ManualDeskX = -1;
 int      g_ManualDeskY = -1;
 ENUM_NIXO_SIZE_MODE g_ManualSizeMode = NIXO_SIZE_RISK_PERCENT;
-double   g_ManualSizeValue = 0.25;
+double   g_ManualSizeValue = 0.50;
 double   g_ManualSLATR = 2.5;
 double   g_ManualTP3R = 3.0;
 string   g_AIState = "OFFLINE";
@@ -413,6 +417,9 @@ void   CancelNyaoPendingOrders();
 bool   MultiTPPlanValid(double lot);
 bool   TradeRequestSucceeded(bool sent);
 double ActualRiskMoney(ENUM_ORDER_TYPE type, double lot, double price, double sl);
+double RiskSpreadDistance();
+double SignalSpreadDistance();
+double CostDistance();
 double EstimateRoundTurnCommissionPerLot();
 int    MaxOpenAllowed();
 bool   HasOppositePosition(ENUM_ORDER_TYPE type);
@@ -447,7 +454,7 @@ bool   RegisterRRPlan();
 
 // Runtime-editable settings (changed from the panel, persisted)
 int      g_Strategy      = 2;
-double   g_BaseRisk      = 0.25;
+double   g_BaseRisk      = 0.50;
 double   g_ATRMult       = 2.5;
 double   g_TPRR          = 1.6;
 double   g_TP1R          = 1.0;
@@ -1749,7 +1756,9 @@ struct SignalPaperTrade
    double tp3;
    double totalLots;
    double remainingLots;
-   double realized;
+   double realized;       // net (gross - costs)
+   double grossRealized;  // price P/L before commission
+   double costsRealized;  // commission charged (spread/slippage are in fill prices)
    int    orders;
    int    orderStep;
    int    volumeStep;
@@ -1862,21 +1871,35 @@ bool SignalOrderSucceeded(bool sent)
    return (rc==TRADE_RETCODE_DONE || rc==TRADE_RETCODE_DONE_PARTIAL || rc==TRADE_RETCODE_PLACED);
 }
 
+double SignalSpreadDistance()
+{
+   double live=MathMax(0.0,SymbolInfoDouble(_Symbol,SYMBOL_ASK)-SymbolInfoDouble(_Symbol,SYMBOL_BID));
+   double approx=MathMax(0,InpSignalSpreadPoints)*_Point;
+   return MathMax(live,approx);
+}
+
 double SignalBaseLot(int side,double entry,double sl)
 {
    double lot=InpSignalBaseLot;
    if(InpSignalSizeMode!=SIGNAL_SIZE_FIXED_LOT)
    {
       ENUM_ORDER_TYPE ot=(side>0?ORDER_TYPE_BUY:ORDER_TYPE_SELL);
-      double loss=0.0;
-      if(!OrderCalcProfit(ot,_Symbol,1.0,entry,sl,loss)) return 0.0;
-      double lossPerLot=MathAbs(loss)+InpSignalCommissionRTPerLot;
+      // Costs inside the cap: adverse stop = SL -/+ (spread + slippage),
+      // plus round-turn commission per lot.
+      double costDist=SignalSpreadDistance()+MathMax(0,InpSignalSlippagePoints)*_Point;
+      double adverseSL=(side>0?sl-costDist:sl+costDist);
+      double loss=0.0, grossLoss=0.0;
+      if(!OrderCalcProfit(ot,_Symbol,1.0,entry,adverseSL,loss)) return 0.0;
+      if(!OrderCalcProfit(ot,_Symbol,1.0,entry,sl,grossLoss)) grossLoss=loss;
+      double lossPerLot=MathAbs(loss)+MathMax(0.0,InpSignalCommissionRTPerLot);
       if(lossPerLot<=0.0) return 0.0;
-      double equity=AccountInfoDouble(ACCOUNT_EQUITY);
+      double balance=AccountInfoDouble(ACCOUNT_BALANCE);
       double riskMoney=(InpSignalSizeMode==SIGNAL_SIZE_RISK_PERCENT)
-                       ? equity*MathMax(0.0,InpSignalBaseRiskPct)/100.0
+                       ? balance*MathMax(0.0,InpSignalBaseRiskPct)/100.0
                        : MathMax(0.0,InpSignalBaseRiskCash);
       lot=riskMoney/lossPerLot;
+      PrintFormat("SIGNAL SIZE | balance=%.2f risk_money=%.2f | gross_loss/lot=%.2f cost/lot=%.2f net_loss/lot=%.2f | raw_lot=%.4f",
+                  balance,riskMoney,MathAbs(grossLoss),lossPerLot-MathAbs(grossLoss),lossPerLot,lot);
    }
    lot=NormalizeVolumeDown(lot);
    double minLot=SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_MIN);
@@ -1914,13 +1937,14 @@ void SignalAppendLabRow(SignalPaperTrade &t,double exitPrice,string status)
       return;
    }
    if(FileSize(h)==0)
-      FileWrite(h,"utc_time","signal_id","source_id","model","side","entry","sl","tp1","tp2","tp3","orders","total_lots","exit_price","net_pnl","status","order_step","volume_step");
+      FileWrite(h,"utc_time","signal_id","source_id","model","side","entry","sl","tp1","tp2","tp3","orders","total_lots","exit_price","net_pnl","status","order_step","volume_step","gross_pnl","costs");
    FileSeek(h,0,SEEK_END);
    FileWrite(h,TimeToString(TimeGMT(),TIME_DATE|TIME_SECONDS),t.signalId,t.sourceId,SignalModelName(t.model),
              t.side>0?"BUY":"SELL",DoubleToString(t.entry,_Digits),DoubleToString(t.sl,_Digits),
              DoubleToString(t.tp1,_Digits),DoubleToString(t.tp2,_Digits),DoubleToString(t.tp3,_Digits),
              t.orders,DoubleToString(t.totalLots,4),DoubleToString(exitPrice,_Digits),
-             DoubleToString(t.realized,2),status,t.orderStep,t.volumeStep);
+             DoubleToString(t.realized,2),status,t.orderStep,t.volumeStep,
+             DoubleToString(t.grossRealized,2),DoubleToString(t.costsRealized,2));
    FileClose(h);
 }
 
@@ -1931,7 +1955,7 @@ void SignalUpdatePaperRoulette(SignalPaperTrade &t)
    {
       int before=SignalModelOrderStep(sh,t.model,false);
       int next=before;
-      if(t.realized>0.0) next=(before>InpSignalMaxOrderCount/2?InpSignalMaxOrderCount:before*2);
+      if(t.realized>0.0) next=MathMin(InpSignalMaxOrderCount,before+1);
       else if(t.realized<0.0) next=MathMax(1,before-1);
       SignalSetStateStep(sh,SignalOrderStateSuffix(t.model,false),next,InpSignalMaxOrderCount);
    }
@@ -1939,7 +1963,7 @@ void SignalUpdatePaperRoulette(SignalPaperTrade &t)
    {
       int before=SignalModelVolumeStep(sh,t.model,false);
       int next=before;
-      if(t.realized>0.0) next=MathMin(InpSignalMaxVolumeStep,before+1);
+      if(t.realized>0.0) next=(before>=InpSignalMaxVolumeStep?1:before+1); // win_reset after 50 steps
       else if(t.realized<0.0) next=MathMax(1,before-1);
       SignalSetStateStep(sh,SignalVolumeStateSuffix(t.model,false),next,InpSignalMaxVolumeStep);
    }
@@ -1955,14 +1979,19 @@ void SignalFinishPaper(int index,double exitPrice,string status,bool updateRoule
       ENUM_ORDER_TYPE ot=(t.side>0?ORDER_TYPE_BUY:ORDER_TYPE_SELL);
       double pl=0.0;
       if(OrderCalcProfit(ot,_Symbol,t.remainingLots,t.entry,exitPrice,pl))
-         t.realized+=pl-InpSignalCommissionRTPerLot*t.remainingLots;
+      {
+         double comm=MathMax(0.0,InpSignalCommissionRTPerLot)*t.remainingLots;
+         t.grossRealized+=pl;
+         t.costsRealized+=comm;
+         t.realized+=pl-comm;
+      }
       t.remainingLots=0.0;
    }
    t.state=2;
    g_SignalPaperTrades[index]=t;
    SignalAppendLabRow(g_SignalPaperTrades[index],exitPrice,status);
    if(updateRoulette && status!="CANCEL") SignalUpdatePaperRoulette(g_SignalPaperTrades[index]);
-   PrintFormat("SIGNAL LAB CLOSED | %s | %s | net=%.2f | %s",SignalModelName(t.model),t.signalId,t.realized,status);
+   PrintFormat("SIGNAL LAB CLOSED | %s | %s | gross=%.2f costs=%.2f net=%.2f | %s",SignalModelName(t.model),t.signalId,t.grossRealized,t.costsRealized,t.realized,status);
 }
 
 void SignalPaperClosePart(int index,double volume,double exitPrice)
@@ -1974,7 +2003,12 @@ void SignalPaperClosePart(int index,double volume,double exitPrice)
    ENUM_ORDER_TYPE ot=(g_SignalPaperTrades[index].side>0?ORDER_TYPE_BUY:ORDER_TYPE_SELL);
    double pl=0.0;
    if(OrderCalcProfit(ot,_Symbol,closeVol,g_SignalPaperTrades[index].entry,exitPrice,pl))
-      g_SignalPaperTrades[index].realized+=pl-InpSignalCommissionRTPerLot*closeVol;
+   {
+      double comm=MathMax(0.0,InpSignalCommissionRTPerLot)*closeVol;
+      g_SignalPaperTrades[index].grossRealized+=pl;
+      g_SignalPaperTrades[index].costsRealized+=comm;
+      g_SignalPaperTrades[index].realized+=pl-comm;
+   }
    g_SignalPaperTrades[index].remainingLots=MathMax(0.0,g_SignalPaperTrades[index].remainingLots-closeVol);
 }
 
@@ -2024,6 +2058,8 @@ void SignalAddPaperTrades(string signalId,string sourceId,int side,int kind,doub
       g_SignalPaperTrades[n].totalLots=total;
       g_SignalPaperTrades[n].remainingLots=total;
       g_SignalPaperTrades[n].realized=0.0;
+      g_SignalPaperTrades[n].grossRealized=0.0;
+      g_SignalPaperTrades[n].costsRealized=0.0;
       g_SignalPaperTrades[n].orders=orders;
       g_SignalPaperTrades[n].orderStep=orders;
       g_SignalPaperTrades[n].volumeStep=vstep;
@@ -2244,6 +2280,34 @@ void SignalExecuteLive(string signalId,string sourceId,int side,int kind,double 
    if(brokerMaxLot>0.0) totalLot=MathMin(totalLot,brokerMaxLot);
    if(totalLot<=0.0 || totalLot<brokerMinLot-1e-9)
    { Print("SIGNAL LIVE blocked: volume roulette result is outside broker volume limits."); return; }
+   // Clamp the basket to the aggregate risk caps instead of blocking it:
+   // at high roulette steps the uncapped step amount exceeds the cap, and
+   // a hard block would freeze the ladder (no trade -> no step change).
+   {
+      double riskPerLot=ActualRiskMoney(side>0?ORDER_TYPE_BUY:ORDER_TYPE_SELL,1.0,openPrice,sl);
+      double available=-1.0;
+      if(InpSignalMaxLiveRiskPct>0.0)
+         available=AccountInfoDouble(ACCOUNT_BALANCE)*InpSignalMaxLiveRiskPct/100.0-SignalLiveOpenRiskMoney();
+      if(InpMaxOpenRiskPct>0.0)
+      {
+         double unifiedAvailable=SelectedRiskBase()*InpMaxOpenRiskPct/100.0-OpenRiskMoney();
+         available=(available<0.0?unifiedAvailable:MathMin(available,unifiedAvailable));
+      }
+      if(available>=0.0 && riskPerLot>0.0)
+      {
+         double basketLots=InpSignalSplitRiskAcrossOrders?totalLot:totalLot*count;
+         double maxBasketLots=NormalizeVolumeDown(available/riskPerLot);
+         if(basketLots>maxBasketLots)
+         {
+            double clamped=InpSignalSplitRiskAcrossOrders?maxBasketLots:NormalizeVolumeDown(maxBasketLots/MathMax(1,count));
+            PrintFormat("SIGNAL LIVE risk clamp | step lot=%.4f -> %.4f (available cap money=%.2f, net risk/lot=%.2f)",
+                        totalLot,clamped,available,riskPerLot);
+            totalLot=clamped;
+         }
+         if(totalLot<brokerMinLot-1e-9)
+         { Print("SIGNAL LIVE blocked: aggregate risk cap leaves less than minimum lot."); return; }
+      }
+   }
    if(InpSignalMaxOrderCount>0) count=MathMin(count,InpSignalMaxOrderCount);
    int occupied=CountSignalLivePositions()+CountSignalLiveOrders();
    if(InpSignalMaxLivePositions>0)
@@ -2275,7 +2339,7 @@ void SignalExecuteLive(string signalId,string sourceId,int side,int kind,double 
    {
       double totalRisk=SignalLiveOpenRiskMoney();
       double newRisk=ActualRiskMoney(side>0?ORDER_TYPE_BUY:ORDER_TYPE_SELL,perOrder*count,openPrice,sl);
-      double cap=AccountInfoDouble(ACCOUNT_EQUITY)*InpSignalMaxLiveRiskPct/100.0;
+      double cap=AccountInfoDouble(ACCOUNT_BALANCE)*InpSignalMaxLiveRiskPct/100.0;
       if(totalRisk+newRisk>cap+1e-8)
       { PrintFormat("SIGNAL LIVE risk cap: open %.2f + new %.2f > %.2f",totalRisk,newRisk,cap); return; }
    }
@@ -2322,9 +2386,13 @@ void SignalExecuteLive(string signalId,string sourceId,int side,int kind,double 
    }
    trade.SetExpertMagicNumber(InpMagic);
    if(sentCount<=0) GlobalVariableSet(SignalGlobalKey(signalHash,"ACTIVE"),0.0);
-   PrintFormat("SIGNAL LIVE | %s | %s %s | model=%s | orders=%d/%d | lots/order=%.4f | total=%.4f | order-step=%d volume-step=%d | SL=%.*f TP1=%.*f TP2=%.*f TP3=%.*f",
+   double grossRisk=0.0, grossPL=0.0;
+   if(OrderCalcProfit(side>0?ORDER_TYPE_BUY:ORDER_TYPE_SELL,_Symbol,perOrder*sentCount,openPrice,sl,grossPL))
+      grossRisk=MathAbs(grossPL);
+   double netRisk=ActualRiskMoney(side>0?ORDER_TYPE_BUY:ORDER_TYPE_SELL,perOrder*sentCount,openPrice,sl);
+   PrintFormat("SIGNAL LIVE | %s | %s %s | model=%s | orders=%d/%d | lots/order=%.4f | total=%.4f | order-step=%d volume-step=%d | gross_risk=%.2f costs=%.2f net_risk=%.2f | SL=%.*f TP1=%.*f TP2=%.*f TP3=%.*f",
                signalId,Symbol(),side>0?"BUY":"SELL",SignalModelName(model),sentCount,count,perOrder,perOrder*sentCount,
-               SignalModelOrderStep(sourceHash,model,true),volumeStep,_Digits,sl,_Digits,tp1,_Digits,tp2,_Digits,tp3);
+               SignalModelOrderStep(sourceHash,model,true),volumeStep,grossRisk,netRisk-grossRisk,netRisk,_Digits,sl,_Digits,tp1,_Digits,tp2,_Digits,tp3);
 }
 
 void SignalModifyLiveByHash(long hash,double sl,double tp1,double tp2,double tp3)
@@ -2942,7 +3010,7 @@ void FinalizeSignalLiveBatches()
          {
             int step=SignalModelOrderStep(sourceHash,model,true);
             int next=step;
-            if(net>0.0) next=(step>InpSignalMaxOrderCount/2?InpSignalMaxOrderCount:step*2);
+            if(net>0.0) next=MathMin(InpSignalMaxOrderCount,step+1);
             else if(net<0.0) next=MathMax(1,step-1);
             SignalSetStateStep(sourceHash,SignalOrderStateSuffix(model,true),next,InpSignalMaxOrderCount);
          }
@@ -2950,7 +3018,7 @@ void FinalizeSignalLiveBatches()
          {
             int step=SignalModelVolumeStep(sourceHash,model,true);
             int next=step;
-            if(net>0.0) next=MathMin(InpSignalMaxVolumeStep,step+1);
+            if(net>0.0) next=(step>=InpSignalMaxVolumeStep?1:step+1); // win_reset after 50 steps
             else if(net<0.0) next=MathMax(1,step-1);
             SignalSetStateStep(sourceHash,SignalVolumeStateSuffix(model,true),next,InpSignalMaxVolumeStep);
          }
@@ -3119,7 +3187,7 @@ void ReportCaptureEntryDeal(ulong deal,ulong orderTicket)
    ENUM_ORDER_TYPE ot=(dtype==DEAL_TYPE_SELL?ORDER_TYPE_SELL:ORDER_TYPE_BUY);
    double risk=0.0;
    string sym=HistoryDealGetString(deal,DEAL_SYMBOL);
-   if(initialSL>0.0) { double pl=0.0; if(OrderCalcProfit(ot,sym,vol,price,initialSL,pl)) risk=MathAbs(pl)+EstimateRoundTurnCommissionPerLot()*vol; }
+   if(initialSL>0.0) risk=ActualRiskMoney(ot,vol,price,initialSL); // spread+slippage+commission inside
    if(magic==InpMagic && GlobalVariableCheck(PositionStateKey(pid,"RISK0"))) risk=GlobalVariableGet(PositionStateKey(pid,"RISK0"));
    GlobalVariableSet(ReportMetaKey(pid,"MODE"),(double)mode);
    GlobalVariableSet(ReportMetaKey(pid,"STRAT"),(double)strat);
@@ -3152,7 +3220,7 @@ bool ExportAdvancedReport()
    string filename=StringFormat("NixoReports\\Nixo_Deals_%I64d_%s.csv",AccountInfoInteger(ACCOUNT_LOGIN),stamp);
    int h=FileOpen(filename,FILE_WRITE|FILE_CSV|FILE_ANSI|FILE_COMMON,',');
    if(h==INVALID_HANDLE) { PrintFormat("REPORT FILE OPEN FAILED | %s | error=%d",filename,GetLastError()); return false; }
-   FileWrite(h,"record_type","deal_ticket","position_id","magic","symbol","entry","deal_type","time","volume","price","profit","commission","swap","fee","comment","mode","strategy_id","source_hash","initial_sl","risk_money","planned_rr");
+   FileWrite(h,"record_type","deal_ticket","position_id","magic","symbol","entry","deal_type","time","volume","price","profit","commission","swap","fee","comment","mode","strategy_id","source_hash","initial_sl","risk_money","planned_rr","gross_profit","net_profit","total_costs");
    int total=HistoryDealsTotal(), exported=0;
    for(int i=0;i<total;i++)
    {
@@ -3171,12 +3239,15 @@ bool ExportAdvancedReport()
       double sl=GlobalVariableCheck(ReportMetaKey(pid,"SL0"))?GlobalVariableGet(ReportMetaKey(pid,"SL0")):0.0;
       double risk=GlobalVariableCheck(ReportMetaKey(pid,"RISK"))?GlobalVariableGet(ReportMetaKey(pid,"RISK")):0.0;
       double rr=GlobalVariableCheck(ReportMetaKey(pid,"RR"))?GlobalVariableGet(ReportMetaKey(pid,"RR")):0.0;
+      double dGross=HistoryDealGetDouble(d,DEAL_PROFIT);
+      double dCosts=-(HistoryDealGetDouble(d,DEAL_COMMISSION)+HistoryDealGetDouble(d,DEAL_SWAP)+HistoryDealGetDouble(d,DEAL_FEE));
       FileWrite(h,"DEAL",(string)d,(string)pid,(string)magic,HistoryDealGetString(d,DEAL_SYMBOL),entry,dtype,
          TimeToString((datetime)HistoryDealGetInteger(d,DEAL_TIME),TIME_DATE|TIME_SECONDS),
          DoubleToString(HistoryDealGetDouble(d,DEAL_VOLUME),8),DoubleToString(HistoryDealGetDouble(d,DEAL_PRICE),10),
-         DoubleToString(HistoryDealGetDouble(d,DEAL_PROFIT),2),DoubleToString(HistoryDealGetDouble(d,DEAL_COMMISSION),2),
+         DoubleToString(dGross,2),DoubleToString(HistoryDealGetDouble(d,DEAL_COMMISSION),2),
          DoubleToString(HistoryDealGetDouble(d,DEAL_SWAP),2),DoubleToString(HistoryDealGetDouble(d,DEAL_FEE),2),c,
-         TradingModeName((ENUM_NIXO_TRADING_MODE)mode),(string)strat,(string)source,DoubleToString(sl,10),DoubleToString(risk,2),DoubleToString(rr,3));
+         TradingModeName((ENUM_NIXO_TRADING_MODE)mode),(string)strat,(string)source,DoubleToString(sl,10),DoubleToString(risk,2),DoubleToString(rr,3),
+         DoubleToString(dGross,2),DoubleToString(dGross-dCosts,2),DoubleToString(dCosts,2));
       exported++;
    }
    // Live Nixo positions are included separately and excluded from closed-trade performance math.
@@ -3198,7 +3269,10 @@ bool ExportAdvancedReport()
          TimeToString((datetime)PositionGetInteger(POSITION_TIME),TIME_DATE|TIME_SECONDS),
          DoubleToString(PositionGetDouble(POSITION_VOLUME),8),DoubleToString(PositionGetDouble(POSITION_PRICE_OPEN),10),
          DoubleToString(PositionGetDouble(POSITION_PROFIT)+PositionGetDouble(POSITION_SWAP),2),"0","0","0",c,
-         TradingModeName((ENUM_NIXO_TRADING_MODE)mode),(string)strat,(string)source,DoubleToString(sl,10),DoubleToString(risk,2),DoubleToString(rr,3));
+         TradingModeName((ENUM_NIXO_TRADING_MODE)mode),(string)strat,(string)source,DoubleToString(sl,10),DoubleToString(risk,2),DoubleToString(rr,3),
+         DoubleToString(PositionGetDouble(POSITION_PROFIT),2),
+         DoubleToString(PositionGetDouble(POSITION_PROFIT)+PositionGetDouble(POSITION_SWAP),2),
+         DoubleToString(-PositionGetDouble(POSITION_SWAP),2));
       exported++;
    }
    FileClose(h);
@@ -3212,7 +3286,10 @@ int OnInit()
       InpSignalTP2ClosePct<=0.0 || InpSignalTP2ClosePct>100.0 ||
       InpSignalTP3ClosePct<=0.0 || InpSignalTP3ClosePct>100.0 ||
       InpSignalRunnerTrailATR<=0.0 || InpSignalMaxOrderCount<1 || InpSignalMaxVolumeStep<1 ||
-      InpSignalBaseLot<=0.0 || InpSignalVolumeStepFactor<0.0 || InpSignalMaxLiveRiskPct<0.0)
+      InpSignalBaseLot<=0.0 || InpSignalVolumeStepFactor<0.0 || InpSignalMaxLiveRiskPct<0.0 ||
+      InpBaseRisk<=0.0 || InpRouletteStepPct<0.0 || InpMaxRiskPct<0.0 || InpMaxStep<1 ||
+      InpCommissionPerLotRT<0.0 || InpRiskSpreadPoints<0 || InpRiskSlippagePoints<0 ||
+      InpSignalCommissionRTPerLot<0.0 || InpSignalSpreadPoints<0 || InpSignalSlippagePoints<0)
    { Print("INIT FAILED: invalid signal magic, risk/roulette caps, runner ATR or signal partial-close percentages."); return INIT_PARAMETERS_INCORRECT; }
    trade.SetExpertMagicNumber(InpMagic);
    trade.SetDeviationInPoints(InpSlippage);
@@ -3279,7 +3356,7 @@ int OnInit()
       Print("INIT FAILED: partial close and multi-order features require ACCOUNT_MARGIN_MODE_RETAIL_HEDGING.");
       return INIT_FAILED;
    }
-   g_StartEquity  = AccountInfoDouble(ACCOUNT_EQUITY);
+   g_StartEquity  = AccountInfoDouble(ACCOUNT_BALANCE); // principal (LoadState may restore saved principal)
    g_CycleStartEq = g_StartEquity;
    g_Step         = 1;
    g_Roulette     = ROULETTE_OFF;
@@ -3373,7 +3450,11 @@ int OnInit()
       PrintFormat("  Fixed lot mode: %.2f lots per entry; monetary loss at SL will vary with stop distance.",InpFixedLot);
    if(TurboActive()) Print("TURBO ENABLED | three-stage R TP with ATR runner is shared with normal strategies.");
    Print("  Symbol: ", _Symbol, "  TF: ", EnumToString(_Period));
-   Print("  Strategy: ", StratShort(g_Strategy), "  Start Equity: ", DoubleToString(g_StartEquity, 2));
+   Print("  Strategy: ", StratShort(g_Strategy), "  Principal balance: ", DoubleToString(g_StartEquity, 2),
+         "  Balance: ", DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2));
+   PrintFormat("  Roulette: base=%.2f%% step=+%.2f%% cap=%.2f%% trigger=+%.2f%% halt=-%.2f%% reset_step=%d | costs: commission/lot=%.2f spread_pts=%d slippage_pts=%d",
+               g_BaseRisk,InpRouletteStepPct,InpMaxRiskPct,InpRouletteTrigger,InpHardStopPct,g_MaxStep,
+               InpCommissionPerLotRT,InpRiskSpreadPoints,InpRiskSlippagePoints);
    PrintFormat("  SAFETY DEFAULTS | Ultra score=%d | max positions=%d | open risk cap=%.2f%% | trades/min=%d | max order count=%d | daily guard=%s | hard stop=%.2f%% | NYAO expiry=%d min",
                InpUltraMinScore,InpMaxOpenPositions,InpMaxOpenRiskPct,InpMaxTradesPerMinute,InpMaxOrderCount,
                InpUseDailyProtection?"ON":"OFF",InpHardStopPct,InpNyaoPendingExpiryMinutes);
@@ -3700,7 +3781,7 @@ void DoAction(int act)
    }
    else if(act == ACT_RESET)
    {
-      g_StartEquity  = AccountInfoDouble(ACCOUNT_EQUITY);
+      g_StartEquity  = AccountInfoDouble(ACCOUNT_BALANCE); // new principal
       g_CycleStartEq = g_StartEquity;
       g_Step         = 1;
       g_Roulette     = ROULETTE_OFF;
@@ -3716,7 +3797,7 @@ void DoAction(int act)
       UpdateRouletteState();
       SaveState();
       RefreshStats();
-      Print(">>> NIXO RESET – equity baseline + statistics reset");
+      Print(">>> NIXO RESET – principal balance + statistics reset");
    }
    else if(act == ACT_BUY || act == ACT_SELL)
    {
@@ -4175,15 +4256,22 @@ void ProcessRiskRoulette(double profit, double riskMoney)
    bool flat = (riskMoney > 0.0) ? (MathAbs(profit) < 0.15 * riskMoney)
                                 : (MathAbs(profit) < 0.01);
    int before = g_Step;
+   string action = "FLAT";
    if(!flat && profit > 0.0)
-      g_Step = MathMin(g_MaxStep, g_Step + 1);
+   {
+      if(g_Step >= g_MaxStep) { g_Step = 1; action = "WIN_RESET"; } // reset after 50 steps
+      else { g_Step = g_Step + 1; action = "WIN"; }
+   }
    else if(!flat && profit < 0.0)
-      g_Step = MathMax(1, g_Step - 1);
+   {
+      g_Step = MathMax(1, g_Step - 1); // floor = base risk
+      action = "LOSS";
+   }
 
    double effectiveRisk = GetCurrentRiskPct();
-   PrintFormat("VOLUME ROULETTE | batch net=%.2f | batch risk=%.2f | %s | step %d -> %d | risk now=%.3f%% (cap %.3f%%)",
-               profit, riskMoney, flat ? "FLAT" : (profit > 0.0 ? "WIN" : "LOSS"),
-               before, g_Step, effectiveRisk, InpMaxRiskPct);
+   PrintFormat("VOLUME ROULETTE | batch net=%.2f | batch risk=%.2f | %s | step %d -> %d | risk now=%.3f%% of balance (base %.3f%% + step %.3f%%, cap %.3f%%)",
+               profit, riskMoney, action,
+               before, g_Step, effectiveRisk, g_BaseRisk, InpRouletteStepPct, InpMaxRiskPct);
    SaveState();
 }
 
@@ -4388,20 +4476,21 @@ void OnTradeTransaction(const MqlTradeTransaction &trans,
 }
 
 //==================================================================
-//  RISK LADDER / ROULETTE
-//   • Roulette ON : risk = BaseRisk × Step  (capped by MaxRiskPct)
-//   • Every WIN   : +1 step
-//   • Every STOP  : −1 step (minimum step 1)
+//  RISK LADDER / ROULETTE (clarified rules)
+//   • Base 0.5% of current BALANCE, +0.5% per step, cap InpMaxRiskPct
+//   • Activates after +3% balance vs principal; win +1, loss -1 (floor base)
+//   • Win at step 50 (InpMaxStep) resets to step 1
+//   • -5% vs principal halts NEW trades (open positions keep SL/TP)
 //==================================================================
 double GetCurrentRiskPct()
 {
    if(!g_RiskRouletteEnabled || g_Roulette != ROULETTE_ON)
       return g_BaseRisk;
 
-   // STEP scaling: base value × step (example: 0.25% => 0.50% => 0.75% => 1.00% ...)
-   double risk = g_BaseRisk * g_Step;
-   if(risk > InpMaxRiskPct) risk = InpMaxRiskPct;
-   return risk;
+   double risk = g_BaseRisk + (g_Step - 1) * MathMax(0.0, InpRouletteStepPct);
+   double cap = MathMax(InpMaxRiskPct, g_BaseRisk); // cap never below base floor
+   if(risk > cap) risk = cap;
+   return MathMax(g_BaseRisk, risk);
 }
 
 void UpdateRouletteState()
@@ -4415,15 +4504,16 @@ void UpdateRouletteState()
    if(g_Stopped || g_StartEquity <= 0) return;
    if(g_Roulette != ROULETTE_OFF) return;
 
-   double equity    = AccountInfoDouble(ACCOUNT_EQUITY);
-   double profitPct = (equity - g_StartEquity) / g_StartEquity * 100.0;
+   double balance   = AccountInfoDouble(ACCOUNT_BALANCE);
+   double profitPct = (balance - g_StartEquity) / g_StartEquity * 100.0;
 
    if(InpRouletteTrigger <= 0.0 || profitPct >= InpRouletteTrigger)
    {
       g_Roulette     = ROULETTE_ON;
-      g_CycleStartEq = equity;
+      g_CycleStartEq = balance;
       g_Step         = 1;
-      Print("★ ROULETTE ACTIVATED at ", DoubleToString(profitPct, 2), "%");
+      PrintFormat("★ ROULETTE ACTIVATED | balance=%.2f principal=%.2f gain=%+.2f%% (trigger +%.2f%%) | step=1 risk=%.3f%%",
+                  balance, g_StartEquity, profitPct, InpRouletteTrigger, GetCurrentRiskPct());
       SaveState();
    }
 }
@@ -4465,25 +4555,33 @@ void CheckHardStop()
 {
    if(g_Stopped || g_StartEquity <= 0) return;
 
-   double equity = AccountInfoDouble(ACCOUNT_EQUITY);
-   double ddPct  = (g_StartEquity - equity) / g_StartEquity * 100.0;
+   // Halt NEW trades at -InpHardStopPct vs principal. Floating losses
+   // count (worse of balance/equity); open positions are NOT force
+   // closed -- they keep their broker-side SL/TP. Pending Nixo orders
+   // are cancelled so they cannot fill into new trades after the halt.
+   double balance = AccountInfoDouble(ACCOUNT_BALANCE);
+   double equity  = AccountInfoDouble(ACCOUNT_EQUITY);
+   double worst   = MathMin(balance, equity);
+   double ddPct   = (g_StartEquity - worst) / g_StartEquity * 100.0;
 
    if(InpHardStopPct > 0.0 && ddPct >= InpHardStopPct)
    {
       g_Stopped = true;
       g_Running = false;
-      SaveState();
-
-      for(int i = PositionsTotal()-1; i >= 0; i--)
+      g_SignalLiveEnabled = false;
+      for(int i = OrdersTotal()-1; i >= 0; i--)
       {
-         ulong ticket = PositionGetTicket(i);
+         ulong ticket = OrderGetTicket(i);
          if(ticket == 0) continue;
-         if(PositionGetString(POSITION_SYMBOL) == _Symbol &&
-            PositionGetInteger(POSITION_MAGIC) == InpMagic)
-            trade.PositionClose(ticket);
+         long magic = OrderGetInteger(ORDER_MAGIC);
+         if(OrderGetString(ORDER_SYMBOL) == _Symbol &&
+            (magic == InpMagic || magic == InpSignalMagic))
+            trade.OrderDelete(ticket);
       }
-      Print("!!! HARD STOP triggered at -", DoubleToString(ddPct, 2), "%");
-      Alert("Nixo HARD STOP – trading halted");
+      SaveState();
+      PrintFormat("!!! HARD STOP (halt new trades) | principal=%.2f balance=%.2f equity=%.2f dd=-%.2f%% (limit -%.2f%%) | open positions keep SL/TP, pending cancelled",
+                  g_StartEquity, balance, equity, ddPct, InpHardStopPct);
+      Alert("Nixo HARD STOP – new trades halted at -", DoubleToString(ddPct, 2), "% vs principal");
    }
 }
 
@@ -4522,8 +4620,12 @@ double CalcLot(ENUM_ORDER_TYPE type, double riskPct, double slDist, double price
       return 0;
    }
 
-   // Estimate adverse SL execution including configurable slippage and round-turn commission.
-   double riskDistance = slDist + MathMax(0, InpRiskSlippagePoints) * _Point;
+   // Adverse SL execution: stop + spread approx (live when wider) +
+   // slippage approx; round-turn commission added per lot below.
+   // All costs are INSIDE the risk cap, so lots shrink to fit it.
+   double spreadDist = RiskSpreadDistance();
+   double slippageDist = MathMax(0, InpRiskSlippagePoints) * _Point;
+   double riskDistance = slDist + spreadDist + slippageDist;
    double slPrice = (type == ORDER_TYPE_BUY) ? price - riskDistance : price + riskDistance;
    double pl = 0, lossPerLot = 0;
    if(OrderCalcProfit(type, _Symbol, 1.0, price, slPrice, pl) && pl < 0)
@@ -4594,19 +4696,33 @@ double CalcLot(ENUM_ORDER_TYPE type, double riskPct, double slDist, double price
    }
 
    string capNote = (g_MaxLot > 0.0 && rawLot > g_MaxLot + 1e-9) ? "  [CAPPED by Max lot]" : "";
-   PrintFormat(">>> LOT CALC | Mode=%d | RiskBase=%.2f | Risk=%.2f%% | RiskMoney=%.2f %s | SL dist=%.5f | SlipPts=%d | CommRT/lot=%.2f | Loss/lot=%.2f | RawLot=%s | FinalLot=%s%s",
-               sizingMode,equity, riskPct, riskMoney, AccountInfoString(ACCOUNT_CURRENCY),slDist, InpRiskSlippagePoints, commissionRT, lossPerLot,
-               DoubleToString(rawLot, 3), DoubleToString(lot, vd), capNote);
+   double grossPerLot = 0.0, grossPL = 0.0;
+   if(OrderCalcProfit(type, _Symbol, 1.0, price, (type == ORDER_TYPE_BUY) ? price - slDist : price + slDist, grossPL))
+      grossPerLot = MathAbs(grossPL);
+   PrintFormat(">>> LOT CALC | Mode=%d | RiskBase(balance)=%.2f | Risk=%.3f%% | StepMoney=%.2f %s | SL=%.5f spread=%.5f slippage=%.5f comm/lot=%.2f | gross_loss/lot=%.2f cost/lot=%.2f net_loss/lot=%.2f | RawLot=%s FinalLot=%s | gross_risk=%.2f costs=%.2f net_risk=%.2f%s",
+               sizingMode,equity, riskPct, riskMoney, AccountInfoString(ACCOUNT_CURRENCY),
+               slDist, spreadDist, slippageDist, commissionRT,
+               grossPerLot, lossPerLot - grossPerLot, lossPerLot,
+               DoubleToString(rawLot, 3), DoubleToString(lot, vd),
+               lot * grossPerLot, lot * (lossPerLot - grossPerLot), lot * lossPerLot, capNote);
    if(commissionRT <= 0.0)
       Print("WARNING: round-turn commission estimate unavailable. Set InpCommissionPerLotRT manually for conservative sizing.");
 
    return lot;
 }
 
+double RiskSpreadDistance()
+{
+   double live = MathMax(0.0, SymbolInfoDouble(_Symbol, SYMBOL_ASK) - SymbolInfoDouble(_Symbol, SYMBOL_BID));
+   double approx = MathMax(0, InpRiskSpreadPoints) * _Point;
+   return MathMax(live, approx);
+}
+
 double ActualRiskMoney(ENUM_ORDER_TYPE type, double lot, double price, double sl)
 {
-   double adverseSL = (type == ORDER_TYPE_BUY) ? sl - MathMax(0, InpRiskSlippagePoints) * _Point
-                                                : sl + MathMax(0, InpRiskSlippagePoints) * _Point;
+   // Net money at risk: stop + spread + slippage, plus commission.
+   double costDist = RiskSpreadDistance() + MathMax(0, InpRiskSlippagePoints) * _Point;
+   double adverseSL = (type == ORDER_TYPE_BUY) ? sl - costDist : sl + costDist;
    double pl = 0;
    if(!OrderCalcProfit(type, _Symbol, lot, price, adverseSL, pl)) return 0.0;
    return MathAbs(pl) + EstimateRoundTurnCommissionPerLot() * lot;
@@ -5294,7 +5410,10 @@ double OpenRiskMoney()
       ENUM_ORDER_TYPE ot=(pt==POSITION_TYPE_BUY?ORDER_TYPE_BUY:ORDER_TYPE_SELL);
       double open=PositionGetDouble(POSITION_PRICE_OPEN);
       double point=SymbolInfoDouble(sym,SYMBOL_POINT);
-      double adverse=(pt==POSITION_TYPE_BUY)?sl-MathMax(0,InpRiskSlippagePoints)*point:sl+MathMax(0,InpRiskSlippagePoints)*point;
+      double spreadDist=MathMax(MathMax(0.0,SymbolInfoDouble(sym,SYMBOL_ASK)-SymbolInfoDouble(sym,SYMBOL_BID)),
+                                MathMax(0,InpRiskSpreadPoints)*point);
+      double costDist=spreadDist+MathMax(0,InpRiskSlippagePoints)*point;
+      double adverse=(pt==POSITION_TYPE_BUY)?sl-costDist:sl+costDist;
       double pl=0.0;
       if(!OrderCalcProfit(ot,sym,vol,open,adverse,pl)) return equity;
       total+=MathMax(0.0,-pl)+EstimateRoundTurnCommissionPerLot()*vol;
@@ -5313,8 +5432,13 @@ double OpenRiskMoney()
       double sl=OrderGetDouble(ORDER_SL), price=OrderGetDouble(ORDER_PRICE_OPEN), vol=OrderGetDouble(ORDER_VOLUME_CURRENT);
       if(vol<=0.0) vol=OrderGetDouble(ORDER_VOLUME_INITIAL);
       if(sl<=0.0) return equity;
+      double point=SymbolInfoDouble(sym,SYMBOL_POINT);
+      double spreadDist=MathMax(MathMax(0.0,SymbolInfoDouble(sym,SYMBOL_ASK)-SymbolInfoDouble(sym,SYMBOL_BID)),
+                                MathMax(0,InpRiskSpreadPoints)*point);
+      double costDist=spreadDist+MathMax(0,InpRiskSlippagePoints)*point;
+      double adverse=(ot==ORDER_TYPE_BUY)?sl-costDist:sl+costDist;
       double pl=0.0;
-      if(!OrderCalcProfit(ot,sym,vol,price,sl,pl)) return equity;
+      if(!OrderCalcProfit(ot,sym,vol,price,adverse,pl)) return equity;
       total+=MathMax(0.0,-pl)+EstimateRoundTurnCommissionPerLot()*vol;
    }
    return total;
@@ -5329,16 +5453,15 @@ double MoneyPerPointPerLot()
    return 0.0;
 }
 
-// round-trip trading cost expressed as a PRICE distance: spread + commission
+// Round-trip trading cost as a PRICE distance:
+// spread approx (live when wider) + slippage approx + commission.
 double CostDistance()
 {
-   double spread = SymbolInfoDouble(_Symbol, SYMBOL_ASK) - SymbolInfoDouble(_Symbol, SYMBOL_BID);
-   if(spread < 0.0) spread = 0.0;
    double comm = 0.0;
    double crt = EstimateRoundTurnCommissionPerLot();
    double mpp = MoneyPerPointPerLot();
    if(crt > 0.0 && mpp > 0.0) comm = (crt / mpp) * _Point;
-   return spread + comm;
+   return RiskSpreadDistance() + MathMax(0, InpRiskSlippagePoints) * _Point + comm;
 }
 
 // Net RR take-profit distance.
@@ -5353,12 +5476,7 @@ double NetTPDistance(double slDist, double rr)
 {
    if(rr <= 0.0) return 0.0;
    if(!InpNetRR) return slDist * rr;
-   double costDist = MathMax(0, InpRiskSlippagePoints) * _Point;
-   double mpp = MoneyPerPointPerLot();
-   double commRT = EstimateRoundTurnCommissionPerLot();
-   if(mpp > 0.0 && commRT > 0.0) costDist += (commRT / mpp) * _Point;
-   double spread = SymbolInfoDouble(_Symbol, SYMBOL_ASK) - SymbolInfoDouble(_Symbol, SYMBOL_BID);
-   if(spread > 0.0) costDist += spread;
+   double costDist = CostDistance(); // spread + slippage + commission
    return rr * (slDist + costDist) + costDist;
 }
 
@@ -6917,7 +7035,7 @@ void Render()
 {
    double equity=AccountInfoDouble(ACCOUNT_EQUITY);
    double balance=AccountInfoDouble(ACCOUNT_BALANCE);
-   double plPct=(g_StartEquity>0.0)?(equity-g_StartEquity)/g_StartEquity*100.0:0.0;
+   double plPct=(g_StartEquity>0.0)?(balance-g_StartEquity)/g_StartEquity*100.0:0.0; // balance vs principal
    double dayPL=(g_DayStartEquity>0.0)?(equity-g_DayStartEquity)/g_DayStartEquity*100.0:0.0;
    double flt=FloatingPL(), wr=(g_Trades>0)?100.0*g_Wins/g_Trades:0.0;
    double pf=(g_GrossL>0.0)?g_GrossP/g_GrossL:(g_GrossP>0.0?99.0:0.0);

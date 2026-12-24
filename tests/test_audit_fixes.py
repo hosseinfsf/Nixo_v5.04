@@ -332,17 +332,19 @@ def _roulette(tmp_path, config):
 
 
 def test_roulette_combined_reaches_max_order_count(tmp_path):
+    # Clarified rules: win = +1 step (never doubling), loss = -1 step.
     db, mgr = _roulette(tmp_path, RouletteConfig(
-        enabled=True, model="combined", max_steps=3, max_order_count=8))
+        enabled=True, model="combined", max_steps=50, max_order_count=8))
     mgr.activate_source("src")
     steps = []
-    for _ in range(4):
+    for _ in range(9):
         res = mgr.on_batch_result("src", net_profit=100.0, risk_money=50.0)
         steps.append(res["step_after"])
-    assert steps == [2, 4, 8, 8]  # max_order_count reachable, then capped
-    assert mgr.order_count("src") == 8
-    # Volume multiplier stays capped at max_steps=3: 1 + 1*(3-1) = 3.
-    assert mgr.volume_multiplier("src") == 3.0
+    assert steps == [2, 3, 4, 5, 6, 7, 8, 9, 10]
+    assert mgr.order_count("src") == 8  # order count capped separately
+    # Risk % capped at max_risk_pct=2.0, so volume ratio caps at 2.0/0.5=4.
+    assert mgr.current_risk_pct("src") == 2.0
+    assert mgr.volume_multiplier("src") == 4.0
     db.close()
 
 

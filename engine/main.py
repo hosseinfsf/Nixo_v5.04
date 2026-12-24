@@ -36,7 +36,13 @@ from engine.pipeline.dedupe import DedupeStore, signal_content_hash
 from engine.pipeline.execute import ExecutionMode, Executor
 from engine.pipeline.expiry import is_expired
 from engine.pipeline.parse import ParseContext, parse_signal
-from engine.pipeline.risk import SizingMethod, compute_lots
+from engine.pipeline.risk import (
+    DEFAULT_COMMISSION_PER_LOT,
+    DEFAULT_SLIPPAGE_DISTANCE,
+    DEFAULT_SPREAD_DISTANCE,
+    SizingMethod,
+    compute_lots,
+)
 from engine.pipeline.validate import (
     cost_distance,
     validate_geometry,
@@ -119,12 +125,16 @@ class NixoEngine:
                           category="trading"),
             SettingSchema("trading.fixed_lot", {"type": "number", "minimum": 0}, 0.01,
                           "Fixed lot size (sizing_method=fixed_lot)", category="trading"),
-            SettingSchema("trading.commission_per_lot", {"type": "number", "minimum": 0}, 14.6,
+            SettingSchema("trading.commission_per_lot", {"type": "number", "minimum": 0},
+                          DEFAULT_COMMISSION_PER_LOT,
                           "Round-trip commission per 1.0 lot, inside the risk cap", category="trading"),
-            SettingSchema("trading.spread_distance", {"type": "number", "minimum": 0}, 0.0,
-                          "Spread cost as price distance, inside the risk cap", category="trading"),
-            SettingSchema("trading.slippage_distance", {"type": "number", "minimum": 0}, 0.0,
-                          "Slippage allowance as price distance, inside the risk cap", category="trading"),
+            SettingSchema("trading.spread_distance", {"type": "number", "minimum": 0},
+                          DEFAULT_SPREAD_DISTANCE,
+                          "Spread approx as price distance, inside the risk cap "
+                          "(live spread replaces it when wider)", category="trading"),
+            SettingSchema("trading.slippage_distance", {"type": "number", "minimum": 0},
+                          DEFAULT_SLIPPAGE_DISTANCE,
+                          "Slippage approx as price distance, inside the risk cap", category="trading"),
             SettingSchema("trading.min_net_rr", {"type": "number", "minimum": 0}, 1.0,
                           "Minimum net risk:reward to TP1 after commission/spread/slippage (0 = off)",
                           category="trading"),
@@ -133,23 +143,32 @@ class NixoEngine:
             SettingSchema("roulette.enabled", {"type": "boolean"}, True,
                           "Enable roulette (volume/order step progression)", category="roulette"),
             SettingSchema("roulette.model", {"type": "string", "enum": ["volume", "order", "combined", "off"]},
-                          "combined", "Roulette model", category="roulette"),
+                          "volume", "Roulette model (volume = risk ladder)", category="roulette"),
             SettingSchema("roulette.step_size_pct", {"type": "number", "minimum": 0}, 0.5,
-                          "Roulette step size percent", category="roulette"),
-            SettingSchema("roulette.max_steps", {"type": "integer", "minimum": 1}, 3,
-                          "Max volume roulette step", category="roulette"),
+                          "Roulette step size percent added per step", category="roulette"),
+            SettingSchema("roulette.max_steps", {"type": "integer", "minimum": 1}, 50,
+                          "Roulette reset step (win here resets to step 1)", category="roulette"),
+            SettingSchema("roulette.reset_after_steps", {"type": "integer", "minimum": 1}, 50,
+                          "Reset ladder to base after this many steps", category="roulette"),
             SettingSchema("roulette.max_risk_pct", {"type": "number", "minimum": 0, "maximum": 5}, 2.0,
-                          "Roulette risk percent cap", category="roulette"),
+                          "Roulette risk percent cap (configurable; floor is base risk)",
+                          category="roulette"),
             SettingSchema("roulette.volume_step_factor", {"type": "number", "minimum": 0}, 1.0,
                           "Volume multiplier added per step", category="roulette"),
-            SettingSchema("roulette.split_risk_across_orders", {"type": "boolean"}, False,
+            SettingSchema("roulette.split_risk_across_orders", {"type": "boolean"}, True,
                           "Split risk across roulette orders", category="roulette"),
             SettingSchema("roulette.initial_order_count", {"type": "integer", "minimum": 1}, 1,
                           "Initial roulette order count", category="roulette"),
             SettingSchema("roulette.max_order_count", {"type": "integer", "minimum": 1}, 8,
                           "Max roulette order count", category="roulette"),
-            SettingSchema("roulette.trigger_pct", {"type": "number", "minimum": 0}, 0.0,
-                          "Account gain % that activates roulette (0 = active immediately)",
+            SettingSchema("roulette.trigger_pct", {"type": "number", "minimum": 0}, 3.0,
+                          "Balance gain % vs principal that activates roulette "
+                          "(0 = active immediately)", category="roulette"),
+            SettingSchema("roulette.halt_pct", {"type": "number", "minimum": 0}, 5.0,
+                          "Halt NEW trades at this loss % vs principal (0 = off)",
+                          category="roulette"),
+            SettingSchema("roulette.principal_balance", {"type": "number", "minimum": 0}, 0.0,
+                          "Principal balance for trigger/halt (0 = first observed balance)",
                           category="roulette"),
             SettingSchema("trading.max_open_positions", {"type": "integer", "minimum": 0}, 50,
                           "Max open positions", category="limits"),
@@ -343,6 +362,9 @@ class NixoEngine:
                 max_daily_loss_pct=float(self.config.get("trading.max_daily_loss_pct")),
                 max_drawdown_pct=float(self.config.get("trading.max_drawdown_pct")),
                 max_trades_per_day=int(self.config.get("trading.max_trades_per_day")),
+                commission_per_lot=float(self.config.get("trading.commission_per_lot")),
+                spread_distance=float(self.config.get("trading.spread_distance")),
+                slippage_distance=float(self.config.get("trading.slippage_distance")),
             ),
             self.db,
         )
@@ -351,17 +373,22 @@ class NixoEngine:
             self.db,
             RouletteConfig(
                 enabled=bool(self.config.get("roulette.enabled")),
-                model=str(self.config.get("roulette.model") or "combined"),
+                model=str(self.config.get("roulette.model") or "volume"),
                 base_risk_pct=float(self.config.get("trading.base_risk_pct")),
                 step_size_pct=float(self.config.get("roulette.step_size_pct")),
                 max_steps=int(self.config.get("roulette.max_steps")),
+                reset_after_steps=int(self.config.get("roulette.reset_after_steps")),
                 max_risk_pct=float(self.config.get("roulette.max_risk_pct")),
                 volume_step_factor=float(self.config.get("roulette.volume_step_factor")),
                 split_risk_across_orders=bool(self.config.get("roulette.split_risk_across_orders")),
                 initial_order_count=int(self.config.get("roulette.initial_order_count")),
                 max_order_count=int(self.config.get("roulette.max_order_count")),
             ),
-            AccountRouletteTrigger(trigger_pct=float(self.config.get("roulette.trigger_pct"))),
+            AccountRouletteTrigger(
+                baseline_equity=float(self.config.get("roulette.principal_balance") or 0.0),
+                trigger_pct=float(self.config.get("roulette.trigger_pct")),
+                halt_pct=float(self.config.get("roulette.halt_pct")),
+            ),
         )
         self.roulette_manager.restore_from_db()
 
@@ -649,10 +676,42 @@ class NixoEngine:
                 reason=f"broker state unavailable: {exc}",
             )
 
-        # 8. Net RR gate: commission/spread/slippage inside both sides.
+        # 8. Costs + roulette state. Spread approx is a floor: a wider
+        # live spread (points x point) replaces it, never the reverse.
         commission_per_lot = float(self.config.get("trading.commission_per_lot") or 0.0)
         spread_distance = float(self.config.get("trading.spread_distance") or 0.0)
+        live_spread = float(getattr(symbol_info, "spread", 0.0) or 0.0) * float(
+            getattr(symbol_info, "point", 0.0) or 0.0
+        )
+        if live_spread > spread_distance:
+            spread_distance = live_spread
         slippage_distance = float(self.config.get("trading.slippage_distance") or 0.0)
+
+        # Roulette: principal / +3% activation / -5% halt-new-trades,
+        # all vs principal on the current BALANCE (principal +
+        # accumulated realized profit); floating equity only counts
+        # toward the halt.
+        balance = float(getattr(account, "balance", 0.0) or 0.0)
+        if balance <= 0:
+            balance = float(getattr(account, "equity", 0.0) or 0.0)
+        roulette_risk_pct = float(self.config.get("trading.base_risk_pct") or 0.0)
+        if self.roulette_manager is not None:
+            sync = self.roulette_manager.sync_account(
+                source_id, balance, float(getattr(account, "equity", 0.0) or 0.0) or None
+            )
+            if sync["halted"]:
+                return PipelineResult(
+                    signal_id="", source_id=source_id,
+                    classification=Classification.SIGNAL,
+                    decision=Decision.REJECT,
+                    reason=(
+                        f"roulette halt: {sync['worst_gain_pct']:.2f}% vs principal "
+                        f"{sync['principal']:.2f} (halt at "
+                        f"-{float(self.config.get('roulette.halt_pct') or 0.0):.2f}%); "
+                        "new trades blocked, existing positions keep SL/TP"
+                    ),
+                )
+            roulette_risk_pct = self.roulette_manager.current_risk_pct(source_id)
         min_net_rr = float(self.config.get("trading.min_net_rr") or 0.0)
         rr = validate_net_rr(
             parsed, entry, min_net_rr,
@@ -695,14 +754,16 @@ class NixoEngine:
                 reason="duplicate signal content (repost or unchanged edit)",
             )
 
-        # 10. Risk sizing from config (commission/spread/slippage in cap).
+        # 10. Risk sizing: roulette current risk % of current BALANCE,
+        # commission/spread/slippage inside the cap, lots floored so the
+        # net stop loss never exceeds the step amount.
         method = self.config.get("trading.sizing_method")
         stop_distance = abs(entry - parsed.sl)
         try:
             sizing = compute_lots(
                 method=method,
-                equity=account.equity,
-                risk_pct=float(self.config.get("trading.base_risk_pct") or 0.0),
+                equity=balance,
+                risk_pct=roulette_risk_pct,
                 risk_cash=float(self.config.get("trading.fixed_cash") or 0.0),
                 fixed_lot=float(self.config.get("trading.fixed_lot") or 0.0),
                 stop_distance=stop_distance,
@@ -722,6 +783,16 @@ class NixoEngine:
                 decision=Decision.FAIL,
                 reason=f"sizing failed: {exc}",
             )
+
+        log.info(
+            "SIZING %s %s | balance=%.2f risk=%.3f%% step_money=%.2f | lots=%.4f | "
+            "stop=%.4f spread=%.4f slippage=%.4f commission/lot=%.2f | "
+            "gross_risk=%.2f costs=%.2f net_risk=%.2f",
+            parsed.symbol, parsed.side, balance, roulette_risk_pct,
+            balance * roulette_risk_pct / 100.0, sizing.lots,
+            stop_distance, spread_distance, slippage_distance, commission_per_lot,
+            sizing.risk_money_gross, sizing.cost_money, sizing.risk_money,
+        )
 
         # 11. ExecutionGuard: mode/account + symbol whitelist + risk limits
         if self.execution_mode != ExecutionMode.DRY_RUN:

@@ -26,6 +26,15 @@ from engine.core.errors import ValidationError
 # Hard cap on percent-risk sizing, regardless of configuration.
 MAX_RISK_PCT = 5.0
 
+# Conservative cost approximations used as CONFIG defaults (never 0):
+# round-trip commission per 1.0 lot, and spread / slippage as price
+# distances (XAUUSD-scale: $0.20 spread, $0.10 slippage). Every value is
+# configurable per broker/symbol; live spread wider than the approx
+# replaces it in the engine pipeline.
+DEFAULT_COMMISSION_PER_LOT = 14.6
+DEFAULT_SPREAD_DISTANCE = 0.20
+DEFAULT_SLIPPAGE_DISTANCE = 0.10
+
 _EPS = 1e-9
 
 
@@ -45,8 +54,12 @@ class SizingResult:
     stop_distance: float
     method: str
     message: str = ""
-    loss_per_lot: float = 0.0
+    loss_per_lot: float = 0.0  # NET loss per lot, all costs included
     effective_stop_distance: float = 0.0  # stop + spread + slippage (price units)
+    gross_loss_per_lot: float = 0.0  # stop distance only, before costs
+    cost_per_lot: float = 0.0  # commission + spread + slippage, per lot
+    risk_money_gross: float = 0.0  # lots * gross_loss_per_lot
+    cost_money: float = 0.0  # lots * cost_per_lot; gross + costs = risk_money (net)
 
 
 def loss_per_lot(
@@ -142,6 +155,7 @@ def compute_lots(
             f"Computed lots {lots} below minimum {volume_min}; no minimum-lot override applied"
         )
 
+    gross_per_lot = (stop_distance / tick_size) * tick_value
     return SizingResult(
         lots=lots,
         risk_money=round(lots * per_lot, 8),
@@ -150,4 +164,8 @@ def compute_lots(
         message="ok",
         loss_per_lot=per_lot,
         effective_stop_distance=effective_stop,
+        gross_loss_per_lot=gross_per_lot,
+        cost_per_lot=per_lot - gross_per_lot,
+        risk_money_gross=round(lots * gross_per_lot, 8),
+        cost_money=round(lots * (per_lot - gross_per_lot), 8),
     )
