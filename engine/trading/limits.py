@@ -17,6 +17,11 @@ from engine.adapters.execution.base import (
     PositionInfo,
 )
 from engine.core.clock import now_unix
+from engine.pipeline.risk import (
+    DEFAULT_COMMISSION_PER_LOT,
+    DEFAULT_SLIPPAGE_DISTANCE,
+    DEFAULT_SPREAD_DISTANCE,
+)
 from engine.core.errors import ValidationError
 from engine.store.db import Database, Repositories
 
@@ -34,6 +39,10 @@ class LimitConfig:
     max_exposure_per_symbol_pct: float = 20.0  # notional exposure per symbol as % of equity
     max_total_exposure_pct: float = 100.0      # total notional as % of equity
     allow_reducing_only: bool = False     # when True, block new positions, allow closes
+    # Costs inside every open-risk figure (never silently 0 by default):
+    commission_per_lot: float = DEFAULT_COMMISSION_PER_LOT
+    spread_distance: float = DEFAULT_SPREAD_DISTANCE    # price units
+    slippage_distance: float = DEFAULT_SLIPPAGE_DISTANCE  # price units
 
 
 @dataclass
@@ -138,6 +147,7 @@ class LimitManager:
         sl: Optional[float],
         symbol_info,
         tick_value_per_lot: float,
+        tick_size: Optional[float] = None,
     ) -> LimitResult:
         """Evaluate whether a new position may be opened.
 
@@ -173,11 +183,29 @@ class LimitManager:
         open_risk_pct = self._compute_open_risk_pct(
             positions, {symbol: symbol_info}, equity, default_symbol_info=symbol_info
         )
-        # Add candidate risk if SL provided
+        # Add candidate risk if SL provided, costs inside the cap:
+        # risk_cash = volume * ((stop+spread+slippage) / tick_size
+        #             * tick_value_per_lot + commission_per_lot)
+        # (tick_value is per tick, not per price unit).
         candidate_risk_pct = 0.0
         if sl is not None and sl > 0 and price > 0:
+            effective_tick_size = tick_size if tick_size else getattr(symbol_info, "tick_size", 0.0)
+            if not effective_tick_size or effective_tick_size <= 0 or tick_value_per_lot <= 0:
+                return LimitResult(
+                    allowed=False,
+                    reason="invalid_tick_size",
+                    details={"tick_size": effective_tick_size, "tick_value": tick_value_per_lot},
+                )
             stop_dist = abs(price - sl)
-            risk_cash = volume * stop_dist * tick_value_per_lot
+            effective_dist = (
+                stop_dist
+                + max(0.0, self.config.spread_distance)
+                + max(0.0, self.config.slippage_distance)
+            )
+            risk_cash = volume * (
+                (effective_dist / effective_tick_size) * tick_value_per_lot
+                + max(0.0, self.config.commission_per_lot)
+            )
             candidate_risk_pct = risk_cash / equity * 100.0
         total_open_risk_pct = open_risk_pct + candidate_risk_pct
         if total_open_risk_pct > self.config.max_open_risk_pct:
@@ -317,11 +345,23 @@ class LimitManager:
             if p.volume <= 0:
                 continue
             si = symbol_info_map.get(p.symbol, default_symbol_info)
-            if si is None:
-                continue
+            tick_size = getattr(si, "tick_size", 0.0) if si is not None else 0.0
+            if si is None or not tick_size or tick_size <= 0:
+                # Unknown symbol/tick size: risk cannot be bounded -> fail closed.
+                return 1e9
             stop_dist = abs(p.price_open - (p.sl or 0.0))
             if stop_dist > 0:
-                total_risk += p.volume * stop_dist * si.tick_value
+                # tick_value is per tick (tick_size price units), not per unit.
+                # Spread + slippage + commission are inside the risk figure.
+                effective_dist = (
+                    stop_dist
+                    + max(0.0, self.config.spread_distance)
+                    + max(0.0, self.config.slippage_distance)
+                )
+                total_risk += p.volume * (
+                    (effective_dist / tick_size) * si.tick_value
+                    + max(0.0, self.config.commission_per_lot)
+                )
         return total_risk / equity * 100.0
 
     def _compute_daily_loss_pct(self, account: AccountInfo, equity: float) -> float:

@@ -19,13 +19,14 @@ input bool   InpTurboMode      = false;    // Turbo execution mode (panel toggle
 
 ### Risk Ladder (Roulette)
 ```
-input double InpBaseRisk       = 0.25;     // Base Risk % (Step 1)
-input int    InpMaxStep        = 50;       // Max Risk Step
-input double InpMaxRiskPct     = 0.50;     // Maximum risk % per trade after risk roulette
-input double InpRouletteTrigger= 4.00;     // Activate risk roulette after +4% cumulative equity gain (0 = always on)
-input double InpHardStopPct    = 5.0;      // Stop all trading at -5% from start
-input bool   InpRiskRouletteEnabled = true; // Arm risk roulette by default; activates after equity trigger
-input ENUM_NIXO_RISK_BASE InpRiskBaseMode = NIXO_BASE_EQUITY; // Balance / Equity / Free Margin
+input double InpBaseRisk       = 0.50;     // Base Risk % (Step 1) of current BALANCE
+input double InpRouletteStepPct= 0.50;     // Risk % added per step (step2=1.0%, step3=1.5%, ...)
+input int    InpMaxStep        = 50;       // Reset step: win here resets ladder to step 1
+input double InpMaxRiskPct     = 2.00;     // Configurable cap on roulette risk % (floor = base)
+input double InpRouletteTrigger= 3.00;     // Activate after +3% BALANCE vs principal (0 = always on)
+input double InpHardStopPct    = 5.0;      // Halt NEW trades at -5% vs principal (open positions keep SL/TP)
+input bool   InpRiskRouletteEnabled = true; // Arm risk roulette by default; activates after the +3% trigger
+input ENUM_NIXO_RISK_BASE InpRiskBaseMode = NIXO_BASE_BALANCE; // Balance (principal+profit) / Equity / Free Margin
 ```
 
 ### Position sizing
@@ -79,14 +80,14 @@ if (!g_RiskRouletteEnabled) return;
 bool flat = (riskMoney > 0.0) ? (MathAbs(profit) < 0.15 * riskMoney)
                               : (MathAbs(profit) < 0.01);
 
-if (!flat && profit > 0.0)   // WIN
-    g_Step = MathMin(g_MaxStep, g_Step + 1);
+if (!flat && profit > 0.0)   // WIN (+1; win at reset step 50 -> step 1)
+    g_Step = (g_Step >= g_MaxStep) ? 1 : g_Step + 1;
 else if (!flat && profit < 0.0)  // LOSS
     g_Step = MathMax(1, g_Step - 1);
 
-double risk = g_BaseRisk * g_Step;
-if (risk > InpMaxRiskPct) risk = InpMaxRiskPct;  // hard cap
-return risk;
+double risk = g_BaseRisk + (g_Step - 1) * InpRouletteStepPct;
+double cap = MathMax(InpMaxRiskPct, g_BaseRisk);  // cap, floor = base
+return MathMax(g_BaseRisk, MathMin(risk, cap));
 ```
 
 **Volume multiplier** (applied to base lot):
@@ -97,7 +98,7 @@ where `volumeStep` is the current step for the source/model. Default `InpSignalV
 
 **Engine implementation** (`engine/trading/roulette.py`):
 - `RouletteManager.volume_multiplier(source_id)` → `1.0 + factor * (step - 1)`
-- `RouletteManager.current_risk_pct(source_id)` → `min(base_risk_pct * step, max_risk_pct)`
+- `RouletteManager.current_risk_pct(source_id)` → `max(base, min(base + (step-1)*step_size, max_risk_pct))`; sizing in `engine/main.py` uses this % of current **balance**, costs inside the cap
 - `RouletteManager.on_batch_result(source_id, net_profit, risk_money)` → updates step per win/loss/flat
 
 ---
@@ -126,7 +127,7 @@ else if (profit < 0.0)  // LOSS
 **Engine implementation** (`engine/trading/roulette.py`):
 - `RouletteManager.order_count(source_id)` → current step for order model
 
-**Deviation**: The EA's order roulette win rule increments by 1 (`g_OrderCount + 1`), not doubling. The engine's current `on_batch_result` doubles on win for order/combined model (`step * 2` if `step <= max/2`, else `max`). **This is a deliberate deviation** to make order growth faster; document below.
+Order roulette increments by 1 on a win and decrements by 1 on a loss (floor 1) in the EA, the signal lab/live paths, and the Python engine. No doubling anywhere.
 
 ---
 
@@ -150,7 +151,7 @@ if (InpRouletteTrigger <= 0.0 || profitPct >= InpRouletteTrigger)
 ```
 
 - `g_StartEquity` = equity at engine/EA start ("epoch"/baseline).
-- Trigger default: `+4.00%` (EA input `InpRouletteTrigger`). Engine default: `+3.0%` (configurable).
+- Trigger default: `+3.00%` balance vs principal in both EA (`InpRouletteTrigger`) and engine (`roulette.trigger_pct`). Halt: `-5%` vs principal blocks new trades (`InpHardStopPct` / `roulette.halt_pct`); floating equity counts toward the halt, open positions are not force-closed.
 - Owner can reset epoch (baseline) from dashboard → `AccountRouletteTrigger.reset_epoch(equity)`.
 - Once activated, stays activated until epoch reset.
 
@@ -272,10 +273,10 @@ No TP levels are invented; the last TP is reused for all extra sub-orders.
 
 | # | EA behavior | Engine behavior | Reason |
 |---|-------------|-----------------|--------|
-| 1 | Order roulette win: `step = min(cap, step + 1)` | Order roulette win: `step = min(max_order_count, step * 2 if step <= max/2 else max_order_count)` | Faster growth; configurable |
-| 2 | `InpRouletteTrigger` default = 4.00% | Engine default = 3.0% | Configurable via `RouletteConfig` |
-| 3 | `InpMaxStep` default = 50 | Engine default = 3 | Safer default for engine |
-| 4 | `InpBaseRisk` default = 0.25% | Engine default = 0.5% | Configurable |
+| 1 | Order roulette win: `step = min(cap, step + 1)` | Same (+1/-1, floor 1) | Aligned |
+| 2 | `InpRouletteTrigger` default = 3.00% | Engine default = 3.0% | Aligned |
+| 3 | `InpMaxStep` default = 50 (reset step) | Engine default = 50 | Aligned |
+| 4 | `InpBaseRisk` default = 0.50%, step +0.50%, cap 2.00% | Same defaults | Aligned |
 | 5 | `InpMaxOrderCount` default = 8 | Engine default = 8 | Same |
 | 6 | Roulette state in MT5 Global Variables | Roulette state in SQLite `roulette_states` | Engine persistence |
 | 7 | Flat zone: `\|profit\| < 0.15 * riskMoney` | Same flat zone | Matches EA |
@@ -289,20 +290,22 @@ No TP levels are invented; the last TP is reused for all extra sub-orders.
 ```python
 RouletteConfig(
     enabled=False,           # Master switch
-    model="off",             # "volume", "order", "combined", "off"
-    base_risk_pct=0.5,       # % risk at step 1
-    step_size_pct=0.5,       # (reserved)
-    max_steps=3,             # Cap on step
-    max_risk_pct=2.0,        # Hard cap on risk %
-    volume_step_factor=1.0,  # Multiplier per volume step
-    split_risk_across_orders=False,
+    model="volume",          # "volume" (risk ladder), "order", "combined", "off"
+    base_risk_pct=0.5,       # % risk at step 1, of current balance
+    step_size_pct=0.5,       # added risk % per step
+    max_steps=50,            # reset step (win here -> step 1)
+    reset_after_steps=50,
+    max_risk_pct=2.0,        # configurable cap on risk % (floor = base)
+    volume_step_factor=1.0,  # scales volume_multiplier only
+    split_risk_across_orders=True,
     initial_order_count=1,   # Starting order count
     max_order_count=8,       # Cap on order count
 )
 
 AccountRouletteTrigger(
-    baseline_equity=0.0,     # Epoch equity (set on engine start / owner reset)
-    trigger_pct=3.0,         # Activation threshold (+3%)
+    baseline_equity=0.0,     # PRINCIPAL balance (config roulette.principal_balance or first balance)
+    trigger_pct=3.0,         # Activation threshold (+3% balance vs principal)
+    halt_pct=5.0,            # Halt new trades at -5% vs principal
     activated=False,         # Whether roulette is active
 )
 ```
