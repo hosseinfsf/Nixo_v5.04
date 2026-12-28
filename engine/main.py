@@ -27,7 +27,7 @@ from engine.core.config import (
     JsonFileConfigLayer,
     SettingSchema,
 )
-from engine.core.errors import AdapterError, NixoError
+from engine.core.errors import AdapterError, ConfigError, NixoError
 from engine.core.events import EventBus
 from engine.hub import FakeHub
 from engine.pipeline.base import Classification, Decision, ParsedSignal, PipelineResult
@@ -98,20 +98,20 @@ class NixoEngine:
         self.telegram_provider: Optional[object] = None
         self.execution_guard: Optional[ExecutionGuard] = None
 
-        self.requested_mode: str = "dry_run"
+        self.requested_mode: str = self._requested_mode_raw()
         self.execution_mode: str = ExecutionMode.DRY_RUN
         self.startup: dict = {}
         self._started = False
 
     def _register_default_settings(self) -> None:
         defaults = [
-            SettingSchema("engine.mode", {"type": "string", "enum": ["dry_run", "demo", "real"]}, "real",
+            SettingSchema("engine.mode", {"type": "string", "enum": ["dry_run", "demo", "real"]}, "dry_run",
                           "Execution mode: dry_run/demo/real", requires_restart=True, category="engine", sensitive=False),
             SettingSchema("engine.magic", {"type": "integer", "minimum": 1}, 20260000,
                           "MT5 magic number for engine orders", category="engine"),
-            SettingSchema("engine.allow_demo_orders", {"type": "boolean"}, True,
+            SettingSchema("engine.allow_demo_orders", {"type": "boolean"}, False,
                           "Allow order_send on a DEMO account (requires startup confirmation)", category="engine"),
-            SettingSchema("engine.allow_real_orders", {"type": "boolean"}, True,
+            SettingSchema("engine.allow_real_orders", {"type": "boolean"}, False,
                           "Allow order_send on a REAL account (requires separate explicit confirmation)",
                           requires_restart=True, category="engine"),
             SettingSchema("engine.signal_processing_enabled", {"type": "boolean"}, True,
@@ -236,8 +236,25 @@ class NixoEngine:
         api_hash = self._secret_or_none("telegram.api_hash") or str(self.config.get("telegram.api_hash") or "") or None
         return api_id, api_hash
 
+
+    def _requested_mode_raw(self) -> str:
+        """Requested mode exactly as configured, lower-cased.
+
+        An invalid profile value (e.g. a typo) must not crash startup or
+        silently become a live mode: return it verbatim so start() can
+        fall back to dry_run with an explicit blocked reason.
+        """
+        try:
+            return str(self.config.get("engine.mode") or "dry_run").lower()
+        except ConfigError:
+            for layer in (self._runtime_layer, self.profile_layer):
+                value = layer.get("engine.mode")
+                if value is not None:
+                    return str(value).lower()
+            return "dry_run"
+
     def startup_summary(self) -> dict:
-        mode = str(self.config.get("engine.mode") or "dry_run").lower()
+        mode = self._requested_mode_raw()
         api_id, api_hash = self._telegram_credentials()
         mt5_password = self._secret_or_none("mt5.password")
         return {
@@ -269,7 +286,7 @@ class NixoEngine:
         # Start event bus
         self.event_bus.start()
 
-        self.requested_mode = str(self.config.get("engine.mode") or "dry_run").lower()
+        self.requested_mode = self._requested_mode_raw()
         self.startup = {
             "summary": self.startup_summary(),
             "confirmed": bool(confirmed),
@@ -292,6 +309,7 @@ class NixoEngine:
             not bool(self.config.get("engine.allow_real_orders")) or not real_confirmed
         ):
             block_reason = "REAL execution not authorized (needs allow_real_orders + explicit real confirmation)"
+            effective = ExecutionMode.DRY_RUN
 
         self.execution_mode = effective
         self.startup["effective_mode"] = effective
@@ -863,12 +881,29 @@ class NixoEngine:
         )
 
     def health(self) -> dict:
+        def _cfg(key: str) -> bool:
+            try:
+                return bool(self.config.get(key))
+            except ConfigError:
+                return False
+
+        provider = self.telegram_provider
+        if provider is not None:
+            telegram_state = "configured" if getattr(provider, "configured", False) else "not_configured"
+        else:
+            telegram_state = "disabled"
         return {
             "engine": "running" if self._started else "stopped",
-            "mode": self.config.get("engine.mode"),
+            "mode": self._requested_mode_raw(),
             "effective_mode": self.execution_mode,
             "adapter": getattr(getattr(self.adapter, "state", None), "value", "stopped"),
             "order_send_enabled": bool(self.startup.get("order_send_enabled", False)),
+            "components": {
+                "mt5": "ENABLED" if _cfg("mt5.enabled") else "DISABLED",
+                "telegram": telegram_state,
+                "signal_processing": "ON" if self.startup.get("sources") == "started" else "OFF",
+            },
+            "startup": dict(self.startup),
             "db": str(self.db_path),
         }
 

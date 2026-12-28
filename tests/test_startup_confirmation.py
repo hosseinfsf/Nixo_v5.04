@@ -2,6 +2,7 @@
 
 Offline mocks for startup confirmation dialog, profile loading, and status reporting.
 """
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -135,7 +136,44 @@ def test_engine_status_includes_phase7_fields():
     assert "components" in status
     assert "startup" in status
     assert status["components"]["mt5"] == "ENABLED"
-    assert status["components"]["telegram"] == "configured"  # provider not configured, so fallback
+    assert status["components"]["telegram"] == "disabled"  # telegram.enabled=false in profile
     assert status["components"]["signal_processing"] == "OFF"
     # Cleanup
     shutil.rmtree(data_dir)
+
+
+def test_defaults_are_fail_safe_without_profile(tmp_path):
+    """No profile => dry_run, no demo/real order_send, even if the caller
+    passes both confirmations (defaults must never request REAL)."""
+    import asyncio
+
+    engine = NixoEngine(tmp_path, profile_path=str(tmp_path / "missing.json"))
+    assert engine.requested_mode == "dry_run"
+    assert engine.config.get("engine.mode") == "dry_run"
+    assert engine.config.get("engine.allow_real_orders") is False
+    assert engine.config.get("engine.allow_demo_orders") is False
+    asyncio.run(engine.start(confirmed=True, real_confirmed=True))
+    assert engine.execution_mode == "dry_run"
+    assert engine.startup.get("order_send_enabled") is False
+    assert type(engine.adapter).__name__ == "FakeAdapter"
+    asyncio.run(engine.stop())
+
+
+def test_unauthorized_real_uses_fake_adapter_not_mt5(tmp_path):
+    """Regression: blocked REAL previously kept effective_mode='real' and
+    built the MT5 adapter; it must downgrade to dry_run/FakeAdapter."""
+    import asyncio
+
+    profile_path = tmp_path / "engine.local.json"
+    profile_path.write_text(
+        '{"engine.mode": "real", "engine.allow_real_orders": true,'
+        ' "mt5.enabled": true, "mt5.symbol_whitelist": ["XAUUSD"],'
+        ' "telegram.enabled": false, "engine.signal_processing_enabled": false}'
+    )
+    engine = NixoEngine(tmp_path, profile_path=str(profile_path))
+    asyncio.run(engine.start(confirmed=True, real_confirmed=False))
+    assert engine.execution_mode == "dry_run"
+    assert engine.startup.get("effective_mode") == "dry_run"
+    assert engine.startup.get("order_send_enabled") is False
+    assert type(engine.adapter).__name__ == "FakeAdapter"
+    asyncio.run(engine.stop())
