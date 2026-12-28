@@ -355,11 +355,32 @@ Use only on Demo accounts. Do not connect to real-money accounts.
 
 *Built with Python 3.14, Telethon, Tkinter, and MetaTrader 5.*
 
-## Support / Donate
+---
 
-If this project helps you, you can support its development with USDT:
+## Support this project
+
+This project is free. If it helped you, you can support it by donating USDT on TRON (TRC20):
 
 - **USDT (TRC20):** `TUnJwizjDDfsFZcsjfHXedQDoVnhrJyHWU`
-- **USDT (BEP20):** `0xfaD4c5F7751e404B395C92221305Df1CF794D370`
 
-Please double-check the network before sending. Thank you!
+> ⚠️ Send only USDT-TRC20 on the TRON network to this address. Sending other tokens or using another network may result in permanent loss of funds.
+
+- **USDT (BEP20):** `0xfaD4c5F7751e404B395C92221305Df1CF794D370` (BNB Smart Chain only)
+
+Contact / more tools: https://t.me/Nixo_Autotrade
+
+A commercial, supported edition (**TG Vision MT5 Pro**) is available via https://t.me/Nixo_Autotrade.
+
+## حمایت از پروژه
+
+این پروژه رایگان است. اگر برایتان مفید بوده، می‌توانید با اهدای USDT روی شبکه ترون (TRC20) از آن حمایت کنید:
+
+- **USDT (TRC20):** `TUnJwizjDDfsFZcsjfHXedQDoVnhrJyHWU`
+
+> ⚠️ به این آدرس فقط USDT روی شبکه TRON (TRC20) ارسال کنید؛ ارسال توکن یا شبکه دیگر ممکن است باعث از دست رفتن دارایی شود.
+
+- **USDT (BEP20):** `0xfaD4c5F7751e404B395C92221305Df1CF794D370` (فقط روی شبکه BNB Smart Chain)
+
+ارتباط و ابزارهای بیشتر: https://t.me/Nixo_Autotrade
+
+نسخه تجاری با پشتیبانی (**TG Vision MT5 Pro**) از طریق https://t.me/Nixo_Autotrade در دسترس است.
